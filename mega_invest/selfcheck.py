@@ -75,7 +75,8 @@ def run_self_test(storage: Storage | None = None) -> tuple[bool, list[str]]:
 
     try:
         check("Инструментов в каталоге", instrument_count() == 80, str(instrument_count()))
-        for asset in ("mega.ico", "mega_logo_64.png", "mega_logo.png"):
+        for asset in ("mega.ico", "mega_logo_64.png", "mega_logo.png", "jb_invest_logo.png",
+                      "jb_invest_logo_512.png", "jb_invest_logo_dark.png", "jb_invest_logo_glow.png"):
             p = asset_path(asset)
             check(f"Ресурс {asset}", p.exists() and p.stat().st_size > 0, str(p))
         df = _synthetic_ohlcv()

@@ -19,6 +19,7 @@ packaging/version_info.txt
 # Временные и рабочие файлы
 _qa_shots/
 assets/_preview_logo.png
+assets/_brand_preview.png
 *.log
 *.tmp
 .idea/

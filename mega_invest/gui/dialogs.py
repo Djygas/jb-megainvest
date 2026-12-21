@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..formatting import fmt_money, fmt_number, fmt_pct
+from ..resources import asset_path
 from ..storage import Storage
 from .theme import PALETTE
 
@@ -83,6 +84,17 @@ class HistoryDialog(QDialog):
         self.table.itemSelectionChanged.connect(self._update_buttons)
         lay.addWidget(self.table, 1)
 
+        self.empty_logo = QLabel()
+        self.empty_logo.setAlignment(Qt.AlignCenter)
+        try:
+            logo_path = asset_path("jb_invest_logo_glow.png")
+            if logo_path.exists():
+                pm = QPixmap(str(logo_path))
+                if not pm.isNull():
+                    self.empty_logo.setPixmap(pm.scaled(84, 84, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        except Exception:
+            pass
+        lay.addWidget(self.empty_logo)
         self.empty_label = QLabel("История пока пуста — постройте первый прогноз.")
         self.empty_label.setObjectName("mutedLabel")
         self.empty_label.setAlignment(Qt.AlignCenter)
@@ -134,6 +146,7 @@ class HistoryDialog(QDialog):
                 self.table.setItem(r, c, item)
         has = len(self._items) > 0
         self.table.setVisible(has)
+        self.empty_logo.setVisible(not has)
         self.empty_label.setVisible(not has)
         self.clear_btn.setEnabled(has)
         self._update_buttons()
@@ -172,6 +185,33 @@ class HelpDialog(QDialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(10)
+        # Официальный бренд JB INVEST в шапке справки
+        head = QHBoxLayout()
+        head.setSpacing(14)
+        logo = QLabel()
+        logo.setAlignment(Qt.AlignCenter)
+        try:
+            logo_path = asset_path("jb_invest_logo_glow.png")
+            if logo_path.exists():
+                pm = QPixmap(str(logo_path))
+                if not pm.isNull():
+                    logo.setPixmap(pm.scaled(96, 96, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        except Exception:
+            pass
+        head.addWidget(logo)
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
+        t1 = QLabel("JB MegaInvest v5.0 MEGA")
+        t1.setObjectName("cardTitle")
+        t2 = QLabel("Официальный клиент JB INVEST · справка и описание метрик")
+        t2.setObjectName("mutedLabel")
+        t2.setWordWrap(True)
+        titles.addStretch(1)
+        titles.addWidget(t1)
+        titles.addWidget(t2)
+        titles.addStretch(1)
+        head.addLayout(titles, 1)
+        lay.addLayout(head)
         browser = QTextBrowser()
         browser.setOpenExternalLinks(True)
         browser.setHtml(self._html())
@@ -189,8 +229,8 @@ class HelpDialog(QDialog):
         p = PALETTE
         return f"""
         <html><body style="font-family:'Segoe UI'; color:{p['text']}; font-size:10pt; line-height:1.45;">
-        <h2 style="color:{p['accent']}; margin-bottom:4px;">JB MegaInvest v5.0 MEGA — как пользоваться</h2>
-        <p style="color:{p['text2']};">Настольный клиент для прогнозирования инвестиций в России и мире.
+        <h2 style="color:{p['accent']}; margin-bottom:4px;">Как пользоваться программой</h2>
+        <p style="color:{p['text2']};">Настольный клиент <b>JB INVEST</b> для прогнозирования инвестиций в России и мире.
         Работает автоматически: выбрали инструмент — через несколько секунд готов полный разбор.</p>
 
         <h3 style="color:{p['gold']};">Быстрый старт</h3>

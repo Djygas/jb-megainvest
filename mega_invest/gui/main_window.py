@@ -209,7 +209,7 @@ class MainWindow(QMainWindow):
             ins = get_instrument(DEFAULT_TICKER)
         self.current_instrument = ins
         self._set_selected_button(ins.ticker)
-        self._show_loading_state(ins, "Выберите «Построить прогноз» или нажмите F5 — расчёт начнётся автоматически.")
+        self._show_loading_state(ins, "Выберите «Построить прогноз» или нажмите F5 — расчёт начнётся автоматически.", loading=False)
 
     def _setup_shortcuts(self) -> None:
         QShortcut(QKeySequence("F5"), self, activated=lambda: self._refresh(force=True))
@@ -243,11 +243,12 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(14, 8, 14, 8)
         lay.setSpacing(10)
         self.logo_label = QLabel()
-        self.logo_label.setFixedSize(40, 40)
+        self.logo_label.setFixedSize(42, 42)
+        self.logo_label.setToolTip("Официальный логотип и ярлык JB INVEST")
         try:
             logo_file = asset_path("mega_logo_64.png")
             if logo_file.exists():
-                self.logo_label.setPixmap(QPixmap(str(logo_file)).scaled(40, 40, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                self.logo_label.setPixmap(QPixmap(str(logo_file)).scaled(42, 42, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         except Exception:
             pass
         lay.addWidget(self.logo_label)
@@ -263,7 +264,7 @@ class MainWindow(QMainWindow):
         top.addWidget(tag)
         top.addStretch(1)
         titles.addLayout(top)
-        sub = QLabel("ML-прогнозы инвестиций · Россия и Мир · 6 моделей · 50+ индикаторов")
+        sub = QLabel("Официальный клиент JB INVEST · прогнозы Россия и Мир · 6 ML-моделей · 50+ индикаторов")
         sub.setObjectName("appSubtitle")
         titles.addWidget(sub)
         lay.addLayout(titles)
@@ -634,12 +635,12 @@ class MainWindow(QMainWindow):
             self.compare_category.setCurrentText(ins.category)
         if manual or not same:
             self.current_result = None
-            self.chart.set_result(None)
-            self._show_loading_state(ins, "Загрузка данных и обучение 6 ML-моделей…")
             self._populate_placeholder_panels()
+        days = self._selected_days()
+        self._show_loading_state(ins, "Обновление данных и пересчёт прогноза…" if force else "Загрузка данных, индикаторов и обучение 6 ML-моделей…")
         title = f"{APP_NAME} {APP_TAGLINE} — {ins.name} ({ins.ticker})"
         self.setWindowTitle(title)
-        self._start_forecast(ins, days=self._selected_days(), force=force)
+        self._start_forecast(ins, days=days, force=force)
 
     def _on_period_changed(self, _index: int) -> None:
         if self._loading_ui:
@@ -655,9 +656,8 @@ class MainWindow(QMainWindow):
             self.status_label.setText("⚠️ Сначала выберите инструмент слева.")
             return
         days = self._selected_days()
-        if self.current_result is None or self.current_result.instrument.ticker != ins.ticker or self.current_result.horizon != days:
-            self.chart.set_result(None)
-            self._show_loading_state(ins, "Загрузка данных и обучение 6 ML-моделей…")
+        self.current_result = None
+        self._show_loading_state(ins, f"Пересчёт прогноза на {days} торговых дней…")
         self._start_forecast(ins, days=days, force=force)
 
     def _refresh(self, *, force: bool = True) -> None:
@@ -739,6 +739,7 @@ class MainWindow(QMainWindow):
             self.progress_bar.setValue(2)
             self.progress_label.setStyleSheet(f"color: {PALETTE['text2']}; font-size: 8pt;")
             self.progress_label.setText("Подготовка…")
+            self.chart.set_loading(f"Подготовка: {ins.name}…", 2)
             self.status_label.setText(f"⏳ {ins.name}: подготовка к расчёту…")
             self.ml_label.setText("ML: вычисление…")
             self.ml_label.setStyleSheet(f"color: {PALETTE['orange']}; font-size: 8pt;")
@@ -766,6 +767,7 @@ class MainWindow(QMainWindow):
         else:
             self.progress_bar.setValue(int(pct))
             self.progress_label.setText(f"{pct}% · {message}")
+            self.chart.set_progress(message, pct)
         self.status_label.setText(f"⏳ {message}")
 
     def _finish_task_common(self) -> None:
@@ -818,7 +820,11 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     # Состояния Hero-карточки
     # ------------------------------------------------------------------ #
-    def _show_loading_state(self, ins: Instrument, meta_text: str) -> None:
+    def _show_loading_state(self, ins: Instrument, meta_text: str, *, loading: bool = True) -> None:
+        if loading:
+            self.chart.set_loading("Подготовка к расчёту…", 0)
+        else:
+            self.chart.set_idle()
         self.name_label.setText(ins.name)
         self.ticker_chip.setText(ins.ticker)
         self.cat_label.setText(f"·  {ins.category}")
@@ -838,7 +844,7 @@ class MainWindow(QMainWindow):
     def _show_error_state(self, ins: Instrument, message: str) -> None:
         log.warning("Ошибка прогноза для %s (%s): %s", ins.name, ins.ticker, message)
         self.current_result = None
-        self.chart.set_result(None)
+        self.chart.set_error(message)
         self.name_label.setText(ins.name)
         self.ticker_chip.setText(ins.ticker)
         self.cat_label.setText(f"·  {ins.category}")
@@ -851,7 +857,7 @@ class MainWindow(QMainWindow):
         self.meta_label.setStyleSheet(f"color: {PALETTE['red']};")
         self.meta_label.setText(f"❌ {message}")
         self.progress_label.setStyleSheet(f"color: {PALETTE['red']}; font-size: 8pt;")
-        self.progress_label.setText(f"Ошибка: {message[:180]}")
+        self.progress_label.setText("Ошибка расчёта · подробности на графике")
         self.hint_label.setText("F5 — повторить")
         self.status_label.setText(f"❌ {message[:200]}")
         self.ml_label.setText("ML: ошибка")
@@ -919,15 +925,35 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ #
     # Заглушки / ошибки для вкладок
     # ------------------------------------------------------------------ #
+    def _brand_pixmap(self, name: str, size: int) -> QLabel | None:
+        """Небольшой официальный логотип JB INVEST для заглушек, справки и историй."""
+        try:
+            path = asset_path(name)
+            if not path.exists():
+                return None
+            pm = QPixmap(str(path))
+            if pm.isNull():
+                return None
+            lab = QLabel()
+            lab.setPixmap(pm.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            lab.setAlignment(Qt.AlignCenter)
+            return lab
+        except Exception:
+            return None
+
     def _placeholder_widget(self, text: str) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(20, 30, 20, 30)
+        lay.setSpacing(10)
+        logo = self._brand_pixmap("jb_invest_logo_glow.png", 92)
         lab = QLabel(text)
         lab.setObjectName("mutedLabel")
         lab.setAlignment(Qt.AlignCenter)
         lab.setWordWrap(True)
         lay.addStretch(1)
+        if logo is not None:
+            lay.addWidget(logo, 0, Qt.AlignHCenter)
         lay.addWidget(lab)
         lay.addStretch(1)
         return w
@@ -1362,12 +1388,16 @@ class MainWindow(QMainWindow):
     def _set_compare_placeholder(self, text: str) -> None:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(20, 40, 20, 40)
+        lay.setContentsMargins(20, 30, 20, 40)
+        lay.setSpacing(12)
+        logo = self._brand_pixmap("jb_invest_logo_glow.png", 108)
         lab = QLabel(text)
         lab.setObjectName("mutedLabel")
         lab.setAlignment(Qt.AlignCenter)
         lab.setWordWrap(True)
         lay.addStretch(1)
+        if logo is not None:
+            lay.addWidget(logo, 0, Qt.AlignHCenter)
         lay.addWidget(lab)
         lay.addStretch(1)
         self.compare_scroll.setWidget(w)

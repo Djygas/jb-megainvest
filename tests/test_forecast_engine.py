@@ -112,6 +112,9 @@ def test_forecast_full_mode_with_backtest_and_news(storage):
     assert path.exists() and path.suffix == ".md"
     text = path.read_text(encoding="utf-8")
     assert "Сбербанк" in text and "SBER" in text
+    # официальный логотип копируется рядом с отчётом и подключается в Markdown
+    assert (path.parent / "jb_invest_logo.png").exists()
+    assert "jb_invest_logo.png" in text and "Официальный клиент JB INVEST" in text
 
 
 def test_forecast_is_deterministic(storage):

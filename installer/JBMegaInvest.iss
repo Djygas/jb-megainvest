@@ -3,7 +3,7 @@
 ; Требует onedir-сборку PyInstaller в ..\dist\JB MegaInvest\
 
 #define MyAppName "JB MegaInvest"
-#define MyAppVersion "5.0.0"
+#define MyAppVersion "5.0.1"
 #define MyAppPublisher "Djygas"
 #define MyAppURL "https://github.com/Djygas/jb-megainvest"
 #define MyAppExeName "JB MegaInvest.exe"
@@ -17,9 +17,9 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
-VersionInfoVersion=5.0.0.0
+VersionInfoVersion=5.0.1.0
 VersionInfoProductName={#MyAppName}
-VersionInfoProductVersion=5.0.0
+VersionInfoProductVersion=5.0.1
 VersionInfoDescription=JB MegaInvest v5.0 MEGA - Investment Forecaster Setup
 DefaultDirName={localappdata}\Programs\JB MegaInvest
 DefaultGroupName={#MyAppName}

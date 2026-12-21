@@ -21,8 +21,8 @@ if errorlevel 1 goto :fail
 echo.
 echo ============================================================
 echo   Готово!
-echo   Portable:    dist\JBMegaInvest-portable-5.0.0.exe
-echo   Установщик:  dist_installer\JBMegaInvest-Setup-5.0.0.exe
+echo   Portable:    dist\JBMegaInvest-portable-5.0.1.exe
+echo   Установщик:  dist_installer\JBMegaInvest-Setup-5.0.1.exe
 echo   Хэши:        dist\SHA256SUMS.txt
 echo ============================================================
 pause

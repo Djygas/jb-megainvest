@@ -2,12 +2,14 @@
 """Формирование Markdown-отчёта о прогнозе."""
 from __future__ import annotations
 
+import shutil
 from datetime import datetime
 from pathlib import Path
 
 from . import APP_NAME, APP_TAGLINE, __version__
 from .formatting import fmt_money, fmt_number, fmt_pct, fmt_ratio
 from .indicators import INDICATOR_GROUPS
+from .resources import asset_path
 from .storage import Storage
 
 
@@ -54,7 +56,11 @@ def build_markdown_report(r, *, creator: str = "") -> str:
     ins = r.instrument
     cur = r.currency
     md: list[str] = []
+    md.append('<p align="center"><img src="jb_invest_logo.png" width="132" alt="JB Invest"></p>')
+    md.append("")
     md.append(f"# {APP_NAME} {APP_TAGLINE} — инвестиционный прогноз")
+    md.append("")
+    md.append("*Официальный клиент JB INVEST*")
     md.append("")
     md.append(f"**Инструмент:** {ins.name} ({ins.ticker})  ")
     md.append(f"**Категория:** {ins.category}  ")
@@ -238,5 +244,13 @@ def build_markdown_report(r, *, creator: str = "") -> str:
 
 
 def export_report(r, storage: Storage, *, creator: str = "") -> Path:
+    # Кладём официальный логотип рядом с отчётом, чтобы картинка открывалась по относительной ссылке.
+    try:
+        src_logo = asset_path("jb_invest_logo_512.png")
+        if src_logo.exists():
+            storage.reports_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src_logo, storage.reports_dir / "jb_invest_logo.png")
+    except Exception:
+        pass
     text = build_markdown_report(r, creator=creator)
     return storage.save_report(r.ticker, text, extension="md")

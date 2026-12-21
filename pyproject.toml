@@ -1,7 +1,7 @@
 [project]
 name = "jb-megainvest"
-version = "5.0.0"
-description = "JB MegaInvest v5.0 MEGA — Windows-клиент инвестиционного прогнозирования (Россия и Мир)"
+version = "5.0.1"
+description = "JB MegaInvest v5.0 MEGA — официальный Windows-клиент JB INVEST для инвестиционного прогнозирования (Россия и Мир)"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Djygas" }]
