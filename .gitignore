@@ -1,0 +1,26 @@
+# Виртуальные окружения и кэши Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Сборка PyInstaller / Inno Setup
+build/
+dist/
+dist_installer/
+build_logs/
+*.spec
+packaging/version_info.txt
+
+# Временные и рабочие файлы
+_qa_shots/
+assets/_preview_logo.png
+*.log
+*.tmp
+.idea/
+.vscode/
+!.vscode/extensions.json

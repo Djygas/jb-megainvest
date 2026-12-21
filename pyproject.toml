@@ -1,0 +1,25 @@
+[project]
+name = "jb-megainvest"
+version = "5.0.0"
+description = "JB MegaInvest v5.0 MEGA — Windows-клиент инвестиционного прогнозирования (Россия и Мир)"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Djygas" }]
+dependencies = [
+    "PySide6>=6.10,<7",
+    "pandas>=2.2,<4",
+    "numpy>=2.0,<3",
+    "scikit-learn>=1.5,<2",
+    "requests>=2.31,<3",
+    "Pillow>=10,<14",
+    "tzdata>=2024.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/Djygas/jb-megainvest"
+Releases = "https://github.com/Djygas/jb-megainvest/releases"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"
