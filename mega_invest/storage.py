@@ -21,6 +21,21 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "days": 30,
     "compare_category": "",
     "load_news": True,
+    # v6.0 MEGA: сценарии и вероятности
+    "scenario_up_pct": 10.0,
+    "scenario_down_pct": 10.0,
+    "quantile_engine": "residual",  # residual (по умолчанию) | lightgbm (экспериментально)
+    # v6.0 MEGA: опциональные AI-движки (AI Pack скачивается отдельно)
+    "ai_engines_enabled": True,
+    "ai_engine_chronos3": True,
+    "ai_engine_kronos": True,
+    "ai_samples": 24,
+    # v6.0 MEGA: опциональный LLM-слой (ключ — только в Credential Manager)
+    "llm_enabled": False,
+    "llm_base_url": "",
+    "llm_model": "",
+    "llm_credential_name": "jb_megainvest_llm_api_key",
+    "calibration_version": "",
 }
 
 
@@ -56,7 +71,10 @@ class Storage:
         self.cache_dir = self.root / "cache"
         self.reports_dir = self.root / "reports"
         self.logs_dir = self.root / "logs"
-        for d in (self.root, self.cache_dir, self.reports_dir, self.logs_dir):
+        self.models_dir = self.root / "models"
+        self.calibration_dir = self.root / "calibration"
+        for d in (self.root, self.cache_dir, self.reports_dir, self.logs_dir,
+                  self.models_dir, self.calibration_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.settings_path = self.root / "settings.json"
         self.history_path = self.root / "history.json"

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Главное окно JB MegaInvest v5.0 MEGA."""
+"""Главное окно JB MegaInvest v6.0 MEGA."""
 from __future__ import annotations
 
 import html
@@ -36,7 +36,9 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, APP_TAGLINE, APP_TITLE, __version__
+from ..ai_engines import AIEngineService
 from ..forecast import ForecastEngine, ForecastResult
+from ..llm_bridge import LLMBridge, fallback_explanation
 from ..formatting import fmt_money, fmt_number, fmt_pct, fmt_ratio
 from ..indicators import INDICATOR_GROUPS, count_display_indicators
 from ..instruments import (
@@ -53,6 +55,7 @@ from ..report import export_report, indicator_value
 from ..resources import asset_path
 from ..storage import Storage
 from .dialogs import HelpDialog, HistoryDialog
+from .dialogs_ai import AISettingsDialog, ExplainDialog, ReportAnalysisDialog
 from .theme import PALETTE, apply_window_titlebar, build_qss, tone_style
 from .widgets import Badge, Chip, FlowLayout, ForecastChart, MetricCard, make_divider
 from .workers import TaskWorker
@@ -137,7 +140,11 @@ class MainWindow(QMainWindow):
                  auto_start: bool = True) -> None:
         super().__init__()
         self.storage = storage or Storage()
-        self.engine = engine or ForecastEngine(storage=self.storage)
+        self.ai_service = AIEngineService(self.storage)
+        self.llm_bridge = LLMBridge(self.storage)
+        self.engine = engine or ForecastEngine(
+            storage=self.storage, ai_service=self.ai_service, llm_bridge=self.llm_bridge,
+        )
         self.settings = self.storage.load_settings()
         self.current_instrument: Instrument | None = None
         self.current_result: ForecastResult | None = None
@@ -264,7 +271,7 @@ class MainWindow(QMainWindow):
         top.addWidget(tag)
         top.addStretch(1)
         titles.addLayout(top)
-        sub = QLabel("Официальный клиент JB INVEST · прогнозы Россия и Мир · 6 ML-моделей · 50+ индикаторов")
+        sub = QLabel("Официальный клиент JB INVEST · прогнозы Россия и Мир · 6 ML-моделей + квантильные сценарии · 50+ индикаторов")
         sub.setObjectName("appSubtitle")
         titles.addWidget(sub)
         lay.addLayout(titles)
@@ -272,6 +279,12 @@ class MainWindow(QMainWindow):
         self.clock_label = QLabel("")
         self.clock_label.setObjectName("clockLabel")
         lay.addWidget(self.clock_label)
+        self.ai_btn = QPushButton("AI · LLM")
+        self.ai_btn.setObjectName("ghostButton")
+        self.ai_btn.setCursor(Qt.PointingHandCursor)
+        self.ai_btn.setToolTip("AI-движки (AI Pack), LLM-аналитика, API-ключ и пороги сценариев")
+        self.ai_btn.clicked.connect(self._open_ai_settings)
+        lay.addWidget(self.ai_btn)
         self.help_btn = QPushButton("Как пользоваться")
         self.help_btn.setObjectName("ghostButton")
         self.help_btn.setCursor(Qt.PointingHandCursor)
@@ -516,8 +529,36 @@ class MainWindow(QMainWindow):
         c_lay = QVBoxLayout(self.chart_card)
         c_lay.setContentsMargins(6, 6, 6, 6)
         self.chart = ForecastChart()
+        self.chart.setMinimumHeight(280)
         c_lay.addWidget(self.chart)
         lay.addWidget(self.chart_card, 1)
+        # Панель «Сценарии и вероятности» + кнопка «Почему такой прогноз?» (v6.0)
+        self.scenario_card = QFrame()
+        self.scenario_card.setObjectName("card")
+        sc_lay = QVBoxLayout(self.scenario_card)
+        sc_lay.setContentsMargins(12, 8, 12, 8)
+        sc_lay.setSpacing(6)
+        sc_head = QHBoxLayout()
+        sc_head.setSpacing(8)
+        sc_title = QLabel("Сценарии и вероятности")
+        sc_title.setObjectName("sectionTitle")
+        sc_head.addWidget(sc_title)
+        self.ai_status_label = QLabel("")
+        self.ai_status_label.setObjectName("tinyMuted")
+        sc_head.addWidget(self.ai_status_label)
+        sc_head.addStretch(1)
+        self.why_btn = QPushButton("Почему такой прогноз?")
+        self.why_btn.setObjectName("ghostButton")
+        self.why_btn.setCursor(Qt.PointingHandCursor)
+        self.why_btn.setToolTip("Объяснение прогноза: через LLM (если настроен) или локальный расчётный текст")
+        self.why_btn.setEnabled(False)
+        self.why_btn.clicked.connect(self._on_why_clicked)
+        sc_head.addWidget(self.why_btn)
+        sc_lay.addLayout(sc_head)
+        self.scenario_flow = FlowLayout(h_spacing=8, v_spacing=6)
+        sc_lay.addLayout(self.scenario_flow)
+        lay.addWidget(self.scenario_card)
+        self._populate_scenarios(None)
 
     def _build_compare_tab(self) -> None:
         lay = QVBoxLayout(self.tab_compare)
@@ -674,6 +715,9 @@ class MainWindow(QMainWindow):
         self.compare_btn.setEnabled(not busy)
         self.refresh_btn.setEnabled(not busy)
         self.period_combo.setEnabled(not busy)
+        self.ai_btn.setEnabled(not busy)
+        if hasattr(self, "why_btn"):
+            self.why_btn.setEnabled((not busy) and self.current_result is not None)
 
     def _start_forecast(self, ins: Instrument, *, days: int, force: bool) -> None:
         include_news = bool(self.settings.get("load_news", True))
@@ -704,7 +748,7 @@ class MainWindow(QMainWindow):
                 progress_cb(f"Сравнение {i + 1}/{len(items)}: {ins.name}…", int(3 + 92 * i / n))
                 try:
                     res = self.engine.forecast(ins, days=COMPARE_DAYS, fast=True, include_news=False,
-                                               include_backtest=False, force_refresh=False)
+                                               include_backtest=False, force_refresh=False, include_ai=False)
                     results.append(res)
                 except Exception as exc:  # noqa: BLE001
                     log.warning("Сравнение: %s не оценён: %s", ins.ticker, exc)
@@ -742,6 +786,10 @@ class MainWindow(QMainWindow):
             self.chart.set_loading(f"Подготовка: {ins.name}…", 2)
             self.status_label.setText(f"⏳ {ins.name}: подготовка к расчёту…")
             self.ml_label.setText("ML: вычисление…")
+            self.ml_label.setStyleSheet(f"color: {PALETTE['orange']}; font-size: 8pt;")
+        elif kind == "explain":
+            self.status_label.setText("⏳ LLM готовит объяснение прогноза…")
+            self.ml_label.setText("LLM: объяснение…")
             self.ml_label.setStyleSheet(f"color: {PALETTE['orange']}; font-size: 8pt;")
         else:
             self.compare_progress.setVisible(True)
@@ -789,6 +837,15 @@ class MainWindow(QMainWindow):
             self.compare_progress.setVisible(False)
             self.compare_status.setText("")
             self._apply_comparison(result)
+        elif kind == "explain":
+            self.ml_label.setText("LLM: готово")
+            self.ml_label.setStyleSheet(f"color: {PALETTE['green']}; font-size: 8pt;")
+            payload = result if isinstance(result, dict) else {"ok": False, "source": "fallback", "text": str(result)}
+            ExplainDialog(payload, self).exec()
+            if self.current_result is not None:
+                self.status_label.setText(
+                    f"✅ {self.current_result.name}: {self.current_result.signal} · {fmt_pct(self.current_result.total_return_pct)}"
+                )
         self._continue_pending()
 
     def _on_task_failed(self, worker: TaskWorker, meta: dict[str, Any], message: str) -> None:
@@ -806,6 +863,14 @@ class MainWindow(QMainWindow):
             self.compare_status.setText(f"Ошибка: {message[:140]}")
             self._set_compare_placeholder(f"❌ Не удалось построить сравнение.\n\n{message}")
             self.status_label.setText(f"❌ Сравнение не выполнено: {message[:160]}")
+        elif kind == "explain":
+            r = meta.get("result") or self.current_result
+            fallback_text = fallback_explanation(r) if r is not None else "Объяснение недоступно: прогноз не найден."
+            payload = {"ok": False, "source": "fallback", "reason": "llm_unavailable",
+                       "error": message[:160], "text": fallback_text}
+            self.ml_label.setText("LLM: недоступен — расчётное объяснение")
+            self.ml_label.setStyleSheet(f"color: {PALETTE['orange']}; font-size: 8pt;")
+            ExplainDialog(payload, self).exec()
         self._continue_pending()
 
     def _continue_pending(self) -> None:
@@ -840,6 +905,7 @@ class MainWindow(QMainWindow):
         self.meta_label.setStyleSheet("")
         self.meta_label.setText(meta_text)
         self.hint_label.setText("Загрузка и расчёт…")
+        self._populate_scenarios(None, "Сценарии и вероятности появятся после расчёта.")
 
     def _show_error_state(self, ins: Instrument, message: str) -> None:
         log.warning("Ошибка прогноза для %s (%s): %s", ins.name, ins.ticker, message)
@@ -862,6 +928,7 @@ class MainWindow(QMainWindow):
         self.status_label.setText(f"❌ {message[:200]}")
         self.ml_label.setText("ML: ошибка")
         self.ml_label.setStyleSheet(f"color: {PALETTE['red']}; font-size: 8pt;")
+        self._populate_scenarios(None, "Сценарии и вероятности недоступны: прогноз не построен.")
         self._populate_error_panels(ins, message)
 
     def _apply_result(self, r: ForecastResult) -> None:
@@ -882,7 +949,7 @@ class MainWindow(QMainWindow):
         for w in (self.ret_badge, self.target_badge, self.conf_badge, self.trend_badge, self.mtf_badge):
             w.setVisible(True)
         self.ret_badge.set_badge(f"{fmt_pct(r.total_return_pct)} · {r.horizon} торг. дн.", "green" if r.total_return_pct >= 0 else "red")
-        self.target_badge.set_badge(f"Цель: {fmt_money(r.target_price, cur)}", "gold")
+        self.target_badge.set_badge(f"p50: {fmt_money(r.target_price, cur)}", "gold")
         conf_tone = "teal" if r.confidence >= 70 else ("neutral_info" if r.confidence >= 45 else "orange")
         self.conf_badge.set_badge(f"Уверенность: {r.confidence:.0f}%", conf_tone)
         trend_tone = "teal" if r.trend_label == "Восходящий" else ("red" if r.trend_label == "Нисходящий" else "neutral_info")
@@ -891,12 +958,14 @@ class MainWindow(QMainWindow):
 
         bt_acc = (r.backtest or {}).get("direction_accuracy")
         bt_text = f" · Бэктест: {bt_acc:.0f}%" if bt_acc is not None else ""
-        ok_models = sum(1 for m in r.models if m.get("ok"))
+        base_ok = sum(1 for m in r.models if m.get("ok") and not m.get("external"))
+        ai_ok_n = sum(1 for m in r.models if m.get("ok") and m.get("external"))
+        ai_meta = f" + AI: {ai_ok_n}" if ai_ok_n else ""
         stale_text = " · ⚠ данные из кэша" if r.stale else ""
         self.meta_label.setStyleSheet("")
         self.meta_label.setText(
-            f"Источник: {r.source} · данные на {r.data_date}{stale_text} · моделей: {ok_models} · признаков: {r.feature_count}"
-            f"{bt_text} · обновлено {r.generated_at[11:16]}"
+            f"Источник: {r.source} · данные на {r.data_date}{stale_text} · моделей: {base_ok}{ai_meta} + квантильная · "
+            f"признаков: {r.feature_count}{bt_text} · обновлено {r.generated_at[11:16]}"
         )
         self.hint_label.setText(f"Расчёт: {r.elapsed_sec:.1f} с")
 
@@ -904,14 +973,17 @@ class MainWindow(QMainWindow):
         self._populate_technical(r)
         self._populate_risk(r)
         self._populate_analytics(r)
+        self._populate_scenarios(r)
         self.progress_label.setStyleSheet(f"color: {PALETTE['muted']}; font-size: 8pt;")
         self.progress_label.setText(
             f"Готово за {r.elapsed_sec:.1f} с · прогноз на {r.horizon} торговых дней · наведите курсор на график для деталей по дням"
         )
+        prob_up_val = ((r.scenarios or {}).get("probabilities") or {}).get("prob_up")
+        prob_txt = f" · P(рост) ≈ {float(prob_up_val):.0f}%" if prob_up_val is not None else ""
         self.status_label.setText(
-            f"✅ {r.name}: {r.signal} · {fmt_pct(r.total_return_pct)} за {r.horizon} торг. дн. · уверенность {r.confidence:.0f}%"
+            f"✅ {r.name}: {r.signal} · {fmt_pct(r.total_return_pct)} за {r.horizon} торг. дн. · уверенность {r.confidence:.0f}%{prob_txt}"
         )
-        self.ml_label.setText(f"ML: 6 моделей · {r.feature_count} признаков · {r.elapsed_sec:.1f} с")
+        self.ml_label.setText(f"ML: {base_ok} моделей{ai_meta} + сценарии · {r.feature_count} признаков · {r.elapsed_sec:.1f} с")
         self.ml_label.setStyleSheet(f"color: {PALETTE['green']}; font-size: 8pt;")
         try:
             self.storage.append_history(r.history_entry())
@@ -921,6 +993,151 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{APP_NAME} {APP_TAGLINE} — {r.name} ({r.ticker})")
         log.info("Прогноз готов: %s (%s), %s дн., %s, %+.2f%%, уверенность %.0f%%, источник %s, %.1f с",
                  r.name, r.ticker, r.horizon, r.signal, r.total_return_pct, r.confidence, r.source, r.elapsed_sec)
+
+    # ------------------------------------------------------------------ #
+    # Сценарии, AI-статус, «Почему такой прогноз?», AI/LLM-настройки
+    # ------------------------------------------------------------------ #
+    @staticmethod
+    def _scenario_hint(key: str, _level: float = 0.0) -> str:
+        return {
+            "stress": "≈5% исходов ниже этого уровня",
+            "pessimistic": "≈25% исходов ниже этого уровня",
+            "central": "медиана распределения",
+            "optimistic": "≈25% исходов выше этого уровня",
+        }.get(key, "расчётный квантиль распределения")
+
+    def _update_ai_status_label(self, r: ForecastResult | None = None) -> None:
+        if not self.ai_service.available():
+            self.ai_status_label.setText("AI Pack не установлен (опционально) · 6 ML + квантильная модель")
+            return
+        if r is not None:
+            ext = r.external_engines or []
+            if ext:
+                parts: list[str] = []
+                for e in ext:
+                    short = str(e.get("short_label") or e.get("label") or e.get("key"))
+                    if e.get("ok"):
+                        w = float(e.get("weight") or 0.0) * 100.0
+                        parts.append(f"{short}: вес {w:.0f}%" if w > 0 else f"{short}: гейт не пройден (вес 0)")
+                    else:
+                        parts.append(f"{short}: недоступен")
+                self.ai_status_label.setText("AI: " + " · ".join(parts))
+                return
+            enabled = bool(self.storage.load_settings().get("ai_engines_enabled", True))
+            self.ai_status_label.setText(
+                "AI Pack установлен · движки выключены в настройках" if not enabled
+                else "AI Pack установлен · AI-движки не использованы для этого горизонта"
+            )
+            return
+        self.ai_status_label.setText("AI Pack установлен · движки подключатся при расчёте")
+
+    def _populate_scenarios(self, r: ForecastResult | None,
+                            placeholder: str = "Сценарии и вероятности появятся после построения прогноза.") -> None:
+        self.scenario_flow.clear()
+        self.why_btn.setEnabled(r is not None and not self._busy)
+        if r is None:
+            lab = _muted(placeholder)
+            lab.setWordWrap(True)
+            self.scenario_flow.addWidget(lab)
+            self.ai_status_label.setText("")
+            return
+        sc = r.scenarios or {}
+        cur = r.currency
+        digits = 2 if r.current_price >= 10 else 4 if r.current_price >= 1 else 6
+        cards = sc.get("cards") or []
+        for c in cards:
+            tile = QFrame()
+            tile.setStyleSheet(
+                f"QFrame {{ background-color: {PALETTE['panel3']}; border: 1px solid {PALETTE['border']}; border-radius: 8px; }}"
+            )
+            tile.setMinimumWidth(152)
+            tile.setMaximumWidth(195)
+            tl = QVBoxLayout(tile)
+            tl.setContentsMargins(9, 5, 9, 6)
+            tl.setSpacing(1)
+            title = QLabel(str(c.get("label", "—")))
+            title.setStyleSheet(
+                f"color: {PALETTE['muted']}; font-size: 7.6pt; font-weight: 700; background: transparent; border: none;"
+            )
+            tl.addWidget(title)
+            price = QLabel(fmt_money(c.get("price"), cur, digits))
+            price.setStyleSheet(
+                f"color: {PALETTE['gold']}; font-size: 10.5pt; font-weight: 800; background: transparent; border: none;"
+            )
+            tl.addWidget(price)
+            ret = float(c.get("return_pct") or 0.0)
+            ret_lab = QLabel(fmt_pct(ret))
+            ret_lab.setStyleSheet(
+                f"color: {PALETTE['green'] if ret >= 0 else PALETTE['red']}; font-size: 9pt; font-weight: 700; "
+                f"background: transparent; border: none;"
+            )
+            tl.addWidget(ret_lab)
+            hint = QLabel(self._scenario_hint(str(c.get("key")), float(c.get("level") or 0.0)))
+            hint.setStyleSheet(f"color: {PALETTE['muted']}; font-size: 7.4pt; background: transparent; border: none;")
+            tl.addWidget(hint)
+            self.scenario_flow.addWidget(tile)
+        probs = sc.get("probabilities") or {}
+        thresholds = sc.get("thresholds") or {}
+        up_x = float(probs.get("up_pct", thresholds.get("up_pct", 10.0)))
+        down_y = float(probs.get("down_pct", thresholds.get("down_pct", 10.0)))
+        if probs:
+            pu = float(probs.get("prob_up", 50.0))
+            pux = float(probs.get("prob_up_threshold", 0.0))
+            pdn = float(probs.get("prob_down_threshold", 0.0))
+            tone_up = "green" if pu >= 55 else ("orange" if pu >= 45 else "red")
+            self.scenario_flow.addWidget(_badge_like(f"P(рост) ≈ {pu:.0f}%", tone_up, font_pt=8.5, padding="3px 9px"))
+            self.scenario_flow.addWidget(_badge_like(f"P(рост > +{up_x:g}%) ≈ {pux:.0f}%", "green", font_pt=8.5, padding="3px 9px"))
+            self.scenario_flow.addWidget(_badge_like(f"P(снижение > {down_y:g}%) ≈ {pdn:.0f}%", "red", font_pt=8.5, padding="3px 9px"))
+        dd = sc.get("drawdown") or {}
+        dd_key = f"dd_{int(round(down_y))}pct"
+        if dd.get(dd_key) is not None:
+            self.scenario_flow.addWidget(_badge_like(
+                f"P(просадка > {down_y:g}%) ≈ {float(dd[dd_key]):.0f}%", "orange", font_pt=8.5, padding="3px 9px"
+            ))
+        cal = sc.get("calibration") or {}
+        if cal.get("available"):
+            cov = float(cal.get("coverage_95") or 0.0)
+            tone_cov = "blue" if abs(cov - 95.0) <= 8.0 else "orange"
+            self.scenario_flow.addWidget(_badge_like(f"Покрытие 95% OOF: {cov:.1f}%", tone_cov, font_pt=8.5, padding="3px 9px"))
+        self._update_ai_status_label(r)
+
+    def _on_why_clicked(self) -> None:
+        r = self.current_result
+        if r is None:
+            self.status_label.setText("⚠️ Сначала постройте прогноз.")
+            return
+        if self._busy:
+            return
+        if not self.llm_bridge.is_configured():
+            payload = {"ok": False, "source": "fallback", "reason": "llm_not_configured",
+                       "text": fallback_explanation(r)}
+            ExplainDialog(payload, self).exec()
+            return
+
+        def job(progress_cb) -> dict[str, Any]:
+            progress_cb("LLM: подготовка объяснения прогноза…", 30)
+            return self.llm_bridge.explain_forecast(r)
+
+        self._submit_task({"kind": "explain", "result": r}, job)
+
+    def _open_ai_settings(self) -> None:
+        if self._busy:
+            self.status_label.setText("⏳ Дождитесь завершения текущего расчёта, затем откройте настройки AI · LLM.")
+            return
+        dlg = AISettingsDialog(self.storage, self.ai_service, self.llm_bridge, self)
+        dlg.exec()
+        self.settings = self.storage.load_settings()
+        self._update_ai_status_label(self.current_result)
+        self.status_label.setText(
+            "✅ Настройки AI · LLM сохранены. Для пересчёта сценариев/движков нажмите «Построить прогноз» или F5."
+        )
+
+    def _open_report_analysis(self) -> None:
+        if self._busy:
+            self.status_label.setText("⏳ Дождитесь завершения текущего расчёта.")
+            return
+        dlg = ReportAnalysisDialog(self.llm_bridge, self)
+        dlg.exec()
 
     # ------------------------------------------------------------------ #
     # Заглушки / ошибки для вкладок
@@ -1157,6 +1374,14 @@ class MainWindow(QMainWindow):
             ("Calmar Ratio", fmt_ratio(rk["calmar"]), "CAGR к максимальной просадке", PALETTE["green"] if rk["calmar"] > 1 else PALETTE["orange"]),
             ("Худший / лучший день", f"{fmt_pct(rk['worst_day'])} / {fmt_pct(rk['best_day'])}", "Экстремальные дневные движения", PALETTE["text2"]),
         ]
+        if rk.get("corridor_width_pct") is not None:
+            cw = float(rk.get("corridor_width_pct") or 0.0)
+            cp = int(rk.get("corridor_risk_points") or 0)
+            cards.append(("Ширина коридора p95/p50", f"+{cw:.1f}%", f"Вклад в риск: {cp} из 2 баллов; чем шире, тем выше неопределённость",
+                          PALETTE["orange"] if cp >= 1 else PALETTE["accent"]))
+            cards.append(("Риск без / с коридором", f"{int(rk.get('base_risk_score') or 0)} → {int(rk.get('risk_score') or 0)} / 10",
+                          "Интегральная оценка 0–10: классические факторы + ширина коридора",
+                          PALETTE["orange"] if cp else PALETTE["purple"]))
         for i, (title, value, desc, color) in enumerate(cards):
             card = MetricCard(title)
             card.set_value(value, color, desc)
@@ -1222,7 +1447,6 @@ class MainWindow(QMainWindow):
         root = QVBoxLayout(root_w)
         root.setContentsMargins(12, 10, 12, 12)
         root.setSpacing(10)
-        cur = r.currency
 
         # 1. Новости и тональность
         news = r.news or {}
@@ -1244,6 +1468,24 @@ class MainWindow(QMainWindow):
             if news.get("general_fallback"):
                 note += " · по активу совпадений мало, показан общий финансовый фон"
             nlay.addWidget(_muted(note, tiny=True, wrap=True))
+            llm_news = news.get("llm") or {}
+            if llm_news.get("ok"):
+                avg_llm = float(llm_news.get("score") or 0.0)
+                llm_line = QLabel(
+                    f"<b>LLM-тональность:</b> {str(llm_news.get('label', '—')).capitalize()} ({avg_llm:+.2f}) · "
+                    f"модель {html.escape(str(llm_news.get('model') or '—'))} · оценено заголовков: {llm_news.get('count', 0)}"
+                    + (" · из кэша" if llm_news.get("cached") else "")
+                    + ". Словарная оценка сохранена для сравнения; LLM не меняет числа прогноза."
+                )
+                llm_line.setWordWrap(True)
+                llm_line.setTextFormat(Qt.RichText)
+                llm_line.setStyleSheet(f"color: {PALETTE['text2']}; font-size: 8.5pt;")
+                nlay.addWidget(llm_line)
+            elif llm_news.get("error"):
+                nlay.addWidget(_muted(
+                    f"LLM-тональность недоступна ({str(llm_news.get('error'))[:120]}) — использована словарная эвристика.",
+                    tiny=True, wrap=True,
+                ))
             for it in items:
                 item_frame = QFrame()
                 item_frame.setObjectName("newsItem")
@@ -1274,10 +1516,18 @@ class MainWindow(QMainWindow):
                 else:
                     tlabel.setText(title)
                 text_col.addWidget(tlabel)
-                meta = QLabel(f"{it.get('source', '—')} · {it.get('published', '—')} · {it.get('label', '—')}")
+                meta_text = f"{it.get('source', '—')} · {it.get('published', '—')} · {it.get('label', '—')}"
+                if it.get("llm_label") is not None:
+                    meta_text += f" · LLM: {it.get('llm_label')} ({float(it.get('llm_score') or 0.0):+.2f})"
+                meta = QLabel(meta_text)
                 meta.setObjectName("tinyMuted")
                 meta.setWordWrap(True)
                 text_col.addWidget(meta)
+                if it.get("llm_reason"):
+                    reason_lab = QLabel("LLM: " + str(it.get("llm_reason"))[:280])
+                    reason_lab.setWordWrap(True)
+                    reason_lab.setStyleSheet(f"color: {PALETTE['muted']}; font-size: 8pt;")
+                    text_col.addWidget(reason_lab)
                 il.addLayout(text_col, 1)
                 nlay.addWidget(item_frame)
         else:
@@ -1285,6 +1535,27 @@ class MainWindow(QMainWindow):
             if news.get("errors"):
                 nlay.addWidget(_muted("Ошибки источников: " + "; ".join(str(e) for e in news["errors"][:2]), tiny=True, wrap=True))
         root.addWidget(ncard)
+
+        # 1b. Отчёты эмитента (LLM) — v6.0
+        rcard, rlay = _make_card("Отчёты эмитента (LLM)")
+        rlay.addWidget(_muted(
+            "Разбор текста отчётности: выручка, прибыль, дивиденды, прогноз руководства и риски — только из загруженного "
+            "текста, без домысливания чисел. Поддерживается вставка текста, TXT/MD и PDF с текстовым слоем. "
+            "Автоматическая загрузка с e-disclosure в v6.0 не выполняется; без настроенного LLM разбор недоступен.",
+            tiny=True, wrap=True,
+        ))
+        rrow = QHBoxLayout()
+        report_btn = QPushButton("Разобрать текст отчёта…")
+        report_btn.setObjectName("ghostButton")
+        report_btn.setCursor(Qt.PointingHandCursor)
+        report_btn.clicked.connect(self._open_report_analysis)
+        rrow.addWidget(report_btn)
+        llm_st = self.llm_bridge.status()
+        llm_state = "LLM настроен" if llm_st.get("configured") else "LLM не настроен (доступен только просмотр/подготовка текста)"
+        rrow.addWidget(_muted(llm_state, tiny=True))
+        rrow.addStretch(1)
+        rlay.addLayout(rrow)
+        root.addWidget(rcard)
 
         # 2. Аналитический комментарий
         acard, alay = _make_card("Аналитический комментарий")
@@ -1297,9 +1568,10 @@ class MainWindow(QMainWindow):
 
         # 3. Таблица прогноза по дням
         tcard, tlay = _make_card("Прогноз по дням")
-        tlay.addWidget(_muted("Средний дневной темп по ансамблю моделей; диапазон расширяется с горизонтом (блочный бутстрэп, 95%). "
-                              "Таблица прокручивается.", tiny=True, wrap=True))
-        headers = ["День", "Дата", "Цена", "Верх 95%", "Низ 95%", "Изм. к текущей", "За день", "Сигнал"]
+        tlay.addWidget(_muted("Центральная траектория p50; p25–p75 — 50%-зона, 95% — коридор p2.5–p97.5. Квантильные траектории "
+                              "расширяются пропорционально sqrt(t/h); это расчётные оценки, не гарантия. Таблица прокручивается.",
+                              tiny=True, wrap=True))
+        headers = ["День", "Дата", "Цена (p50)", "p25", "p75", "Верх 95%", "Низ 95%", "Изм. к текущей", "За день", "Сигнал"]
         ft = _styled_table(headers, stretch_last=True, row_height=27)
         ft.setSelectionMode(QAbstractItemView.NoSelection)
         ft.setSortingEnabled(False)
@@ -1311,15 +1583,19 @@ class MainWindow(QMainWindow):
             day_chg = float(row["daily_change_pct"])
             arrow = row.get("arrow", "•")
             color = PALETTE["green"] if chg >= 0 else PALETTE["red"]
+            p25 = float(row.get("p25", row["price"]))
+            p75 = float(row.get("p75", row["price"]))
             ft.setItem(i, 0, _table_item(str(row["day"]), align_right=True, color=PALETTE["muted"]))
             ft.setItem(i, 1, _table_item(row["date"], color=PALETTE["text2"]))
             ft.setItem(i, 2, _table_item(fmt_number(row["price"], price_digits), align_right=True, color=PALETTE["gold"]))
-            ft.setItem(i, 3, _table_item(fmt_number(row["upper"], price_digits), align_right=True, color=PALETTE["green"]))
-            ft.setItem(i, 4, _table_item(fmt_number(row["lower"], price_digits), align_right=True, color=PALETTE["red"]))
-            ft.setItem(i, 5, _table_item(fmt_pct(chg), align_right=True, color=color))
-            ft.setItem(i, 6, _table_item(fmt_pct(day_chg, digits=3), align_right=True, color=color))
+            ft.setItem(i, 3, _table_item(fmt_number(p25, price_digits), align_right=True, color=PALETTE["text2"]))
+            ft.setItem(i, 4, _table_item(fmt_number(p75, price_digits), align_right=True, color=PALETTE["text2"]))
+            ft.setItem(i, 5, _table_item(fmt_number(row["upper"], price_digits), align_right=True, color=PALETTE["green"]))
+            ft.setItem(i, 6, _table_item(fmt_number(row["lower"], price_digits), align_right=True, color=PALETTE["red"]))
+            ft.setItem(i, 7, _table_item(fmt_pct(chg), align_right=True, color=color))
+            ft.setItem(i, 8, _table_item(fmt_pct(day_chg, digits=3), align_right=True, color=color))
             arrow_color = PALETTE["green"] if arrow == "▲" else (PALETTE["red"] if arrow == "▼" else PALETTE["muted"])
-            ft.setItem(i, 7, _table_item(arrow, align_right=True, color=arrow_color))
+            ft.setItem(i, 9, _table_item(arrow, align_right=True, color=arrow_color))
         ft.resizeColumnsToContents()
         ft.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         ft.horizontalHeader().setStretchLastSection(True)
@@ -1329,22 +1605,57 @@ class MainWindow(QMainWindow):
 
         # 4. Модели, уверенность и бэктест
         mcard, mlay = _make_card("ML-модели, уверенность и бэктест")
-        mt = _styled_table(["Модель", "Вес", "MAE (walk-forward)", "Точность направления", "Статус"], row_height=28)
+        mt = _styled_table(["Модель", "Вес", "MAE (walk-forward / OOS)", "Точность направления", "Статус"], row_height=28)
         mt.setSelectionMode(QAbstractItemView.NoSelection)
         mt.setRowCount(len(r.models))
         for i, m in enumerate(r.models):
             mae = "—" if m.get("mae") is None else f"{float(m['mae']):.5f}"
             acc = "—" if m.get("dir_accuracy") is None else f"{float(m['dir_accuracy']) * 100:.1f}%"
-            status = "OK" if m.get("ok") else f"недоступна: {m.get('error', '')}"
+            is_ext = bool(m.get("external"))
+            if m.get("ok"):
+                if is_ext:
+                    status = "AI · гейт пройден" if m.get("passed_gate") else "AI · вес 0 (мнение движка)"
+                    status_color = PALETTE["accent2"] if m.get("passed_gate") else PALETTE["muted"]
+                else:
+                    status = "OK"
+                    status_color = PALETTE["green"]
+            else:
+                status = f"недоступна: {m.get('error', '')}"
+                status_color = PALETTE["muted"]
             mt.setItem(i, 0, _table_item(m.get("label", "—")))
             mt.setItem(i, 1, _table_item(f"{float(m.get('weight') or 0) * 100:.1f}%", align_right=True, color=PALETTE["accent"]))
             mt.setItem(i, 2, _table_item(mae, align_right=True, color=PALETTE["text2"]))
             mt.setItem(i, 3, _table_item(acc, align_right=True, color=PALETTE["text2"]))
-            mt.setItem(i, 4, _table_item(status, color=PALETTE["green"] if m.get("ok") else PALETTE["muted"]))
+            st_item = _table_item(status, color=status_color)
+            if is_ext and m.get("note"):
+                st_item.setToolTip(str(m.get("note")))
+            mt.setItem(i, 4, st_item)
         mt.resizeColumnsToContents()
         mt.horizontalHeader().setStretchLastSection(True)
         mt.setFixedHeight(36 + 28 * len(r.models) + 4)
         mlay.addWidget(mt)
+        for e in (r.external_engines or []):
+            if not isinstance(e, dict):
+                continue
+            etxt = f"AI-движок {e.get('label', e.get('key'))}: {e.get('note') or e.get('error') or '—'}"
+            try:
+                if e.get("validation_origins") and e.get("mae") is not None and e.get("zero_mae") is not None:
+                    etxt += (f" · OOS-окон: {e.get('validation_origins')}; MAE {float(e['mae']):.4f} против наивного "
+                             f"{float(e['zero_mae']):.4f}; skill {float(e.get('skill') or 0.0) * 100:+.1f}%; "
+                             f"направление {float(e.get('dir_accuracy') or 0.0) * 100:.0f}%")
+            except (TypeError, ValueError):
+                pass
+            mlay.addWidget(_muted(etxt, tiny=True, wrap=True))
+        qinfo = r.quantile_forecast or {}
+        cal = (r.scenarios or {}).get("calibration") or {}
+        q_bits = f"Квантильная модель: {qinfo.get('model', '—')}"
+        if cal.get("available"):
+            q_bits += (f" · OOF-покрытие 95%: {float(cal.get('coverage_95') or 0.0):.1f}% (цель ~95%), "
+                       f"90%: {float(cal.get('coverage_90') or 0.0):.1f}%, 50%: {float(cal.get('coverage_50') or 0.0):.1f}% · "
+                       f"n={cal.get('n_oof')} · pinball {float(cal.get('pinball_loss') or 0.0):.5f}")
+        if cal.get("applied"):
+            q_bits += f" · изотоническая калибровка вероятностей применена (версия {cal.get('version') or '—'})"
+        mlay.addWidget(_muted(q_bits + ".", tiny=True, wrap=True))
         cp = r.confidence_parts
         conf_line = QLabel(
             f"<b style='color:{PALETTE['text']}'>Уверенность {r.confidence:.0f}%</b> — эвристика: согласие моделей {cp.get('agreement', 0):.0f}% · "

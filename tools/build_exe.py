@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Сборка релиза JB MegaInvest v5.0 MEGA: onedir + portable onefile (PyInstaller) + установщик Inno Setup.
+"""Сборка релиза JB MegaInvest v6.0 MEGA: onedir + portable onefile (PyInstaller) + установщик Inno Setup.
 
 Использование:
     .venv\\Scripts\\python.exe tools\\build_exe.py            # всё: onedir, portable, установщик, SHA256
@@ -31,7 +31,7 @@ PACKAGING = ROOT / "packaging"
 def app_version() -> str:
     txt = (ROOT / "mega_invest" / "__init__.py").read_text(encoding="utf-8")
     m = re.search(r'__version__\s*=\s*"([^"]+)"', txt)
-    return m.group(1) if m else "5.0.0"
+    return m.group(1) if m else "6.0.0"
 
 
 # Исключаем ненужные тяжёлые модули (меньше размер EXE и быстрее сборка)
@@ -44,6 +44,9 @@ EXCLUDES = [
     "PySide6.QtTest", "PySide6.QtSql", "PySide6.QtDBus", "PySide6.QtBluetooth", "PySide6.QtNfc",
     "PySide6.QtPositioning", "PySide6.QtLocation", "PySide6.QtSensors", "PySide6.QtSerialPort",
     "PySide6.QtWebChannel", "PySide6.QtWebSockets", "PySide6.QtOpenGL", "PySide6.QtOpenGLWidgets",
+    # Экспериментальный квантильный LightGBM-режим не используется по умолчанию (residual-quantile);
+    # исключаем его из EXE, чтобы установщик остался ≤ 80 МБ. Из исходников режим доступен.
+    "lightgbm",
 ]
 
 COMMON = [
@@ -71,7 +74,7 @@ VSVersionInfo(
     StringFileInfo([
       StringTable('040904B0', [
         StringStruct('CompanyName', 'Djygas'),
-        StringStruct('FileDescription', 'JB MegaInvest v5.0 MEGA - Investment Forecaster (Russia & World)'),
+        StringStruct('FileDescription', 'JB MegaInvest v6.0 MEGA - Investment Forecaster (Russia & World)'),
         StringStruct('FileVersion', '{ver}'),
         StringStruct('InternalName', 'JBMegaInvest'),
         StringStruct('LegalCopyright', 'Copyright (c) 2026 Djygas'),
@@ -163,9 +166,13 @@ def main(argv: list[str] | None = None) -> int:
             return 3
         print(f"installer: {setup_exe} ({setup_exe.stat().st_size / 1024 / 1024:.1f} МБ)")
 
-    # SHA256 релизных файлов
+    # SHA256 релизных файлов (portable + установщик + опциональный AI Pack, если уже собран)
     lines: list[str] = []
-    for p in [portable_exe] + ([setup_exe] if setup_exe else []):
+    release_files = [portable_exe] + ([setup_exe] if setup_exe else [])
+    ai_pack_zip = ROOT / "dist_ai" / f"JBMegaInvest-AIPack-{ver}.zip"
+    if ai_pack_zip.exists():
+        release_files.append(ai_pack_zip)
+    for p in release_files:
         digest = sha256_file(p)
         lines.append(f"{digest}  {p.name}")
         print(f"SHA256 {p.name}: {digest}")

@@ -1,4 +1,4 @@
-# Зависимости JB MegaInvest v5.0 MEGA (проверено на Python 3.12, Windows 10/11 x64)
+# Зависимости JB MegaInvest v6.0 MEGA (проверено на Python 3.12, Windows 10/11 x64)
 PySide6==6.12.1
 pandas==3.1.2
 numpy==2.5.5
@@ -6,3 +6,5 @@ scikit-learn==1.10.0
 requests==2.34.2
 Pillow==13.0.0
 tzdata==2026.6
+lightgbm==4.7.0
+pypdf==7.4.2

@@ -336,8 +336,15 @@ class ForecastChart(QWidget):
         # Геометрия
         ml, mr, mt, mb = 16.0, 86.0, 74.0, 36.0
         plot = QRectF(ml, mt, max(50.0, w - ml - mr), max(60.0, h - mt - mb))
+        sp = getattr(r, "scenario_paths", None) or {}
+        band_50_lo = list(sp.get("p25") or r.prices)
+        band_50_hi = list(sp.get("p75") or r.prices)
+        band_90_lo = list(sp.get("p05") or r.lower)
+        band_90_hi = list(sp.get("p95") or r.upper)
         values: list[float] = [float(x["close"]) for x in hist] + [float(x) for x in r.upper] + \
-                              [float(x) for x in r.lower] + [float(x) for x in r.prices] + [float(r.current_price)]
+                              [float(x) for x in r.lower] + [float(x) for x in r.prices] + [float(r.current_price)] + \
+                              [float(x) for x in band_50_lo] + [float(x) for x in band_50_hi] + \
+                              [float(x) for x in band_90_lo] + [float(x) for x in band_90_hi]
         vmin, vmax = min(values), max(values)
         span = vmax - vmin
         pad = (abs(vmax) * 0.02 or 1.0) if span <= 1e-12 else span * 0.06
@@ -384,16 +391,22 @@ class ForecastChart(QWidget):
         f_sub = QFont("Segoe UI", 8)
         p.setFont(f_sub)
         p.setPen(QColor(c["muted"]))
-        p.drawText(QRectF(ml, 27, w - ml - mr, 18), Qt.AlignLeft | Qt.AlignVCenter,
-                   "6 ML-моделей · прямой прогноз на горизонт · 95%-диапазон (блочный бутстрэп)")
+        ok_models = sum(1 for m in (getattr(r, "models", None) or []) if m.get("ok"))
+        model_word = "моделей" if ok_models % 10 == 0 or 11 <= ok_models % 100 <= 14 or ok_models % 10 >= 5 else (
+            "модель" if ok_models % 10 == 1 else "модели")
+        subtitle = (f"{ok_models} {model_word} · прямой прогноз на горизонт · "
+                    f"сценарии p05–p95 и p25–p75 · 95%-коридор p2.5–p97.5")
+        p.drawText(QRectF(ml, 27, w - ml - mr, 18), Qt.AlignLeft | Qt.AlignVCenter, subtitle)
 
         # Легенда
         ly = 55.0
         lx = ml
         legend_items = [
             ("line", c["chart_hist"], "История"),
-            ("line", c["chart_forecast"], "Прогноз"),
-            ("box", "#1f8f84", "Диапазон 95%"),
+            ("line", c["chart_forecast"], "Прогноз (p50)"),
+            ("box", "#f6c453", "50%: p25–p75"),
+            ("box", "#2dd4bf", "90%: p05–p95"),
+            ("box", "#1f8f84", "95%: p2.5–p97.5"),
             ("dot", c["chart_hist"], "Текущая цена"),
             ("dot", c["chart_forecast"], "Цель"),
         ]
@@ -459,19 +472,28 @@ class ForecastChart(QWidget):
         p.setPen(QColor(c["text2"]))
         p.drawText(tag, Qt.AlignCenter, label)
 
-        # 95%-диапазон
-        if fn >= 1:
-            upper_pts = [QPointF(xp(hn + i), yp(float(r.upper[i]))) for i in range(fn)]
-            lower_pts = [QPointF(xp(hn + i), yp(float(r.lower[i]))) for i in range(fn)]
+        # Квантильные диапазоны: 95% (p2.5–p97.5), 90% (p05–p95), 50% (p25–p75)
+        def _draw_band(lo_vals: list[float], hi_vals: list[float], fill: QColor, line: QColor,
+                       line_w: float = 1.0) -> None:
+            if fn < 1 or len(lo_vals) < fn or len(hi_vals) < fn:
+                return
+            up_pts = [QPointF(xp(hn + i), yp(float(hi_vals[i]))) for i in range(fn)]
+            lo_pts = [QPointF(xp(hn + i), yp(float(lo_vals[i]))) for i in range(fn)]
             if fn >= 2:
-                poly = QPolygonF(upper_pts + list(reversed(lower_pts)))
+                poly = QPolygonF(up_pts + list(reversed(lo_pts)))
                 p.setPen(Qt.NoPen)
-                p.setBrush(QColor(45, 212, 191, 30))
+                p.setBrush(fill)
                 p.drawPolygon(poly)
-                p.setBrush(Qt.NoBrush)
-                p.setPen(QPen(QColor(45, 212, 191, 125), 1.1))
-                p.drawPolyline(QPolygonF(upper_pts))
-                p.drawPolyline(QPolygonF(lower_pts))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(line, line_w))
+            if fn >= 2:
+                p.drawPolyline(QPolygonF(up_pts))
+                p.drawPolyline(QPolygonF(lo_pts))
+
+        if fn >= 1:
+            _draw_band(list(r.lower), list(r.upper), QColor(31, 143, 132, 26), QColor(31, 143, 132, 120), 1.0)
+            _draw_band(band_90_lo, band_90_hi, QColor(45, 212, 191, 34), QColor(45, 212, 191, 110), 1.0)
+            _draw_band(band_50_lo, band_50_hi, QColor(246, 196, 83, 46), QColor(246, 196, 83, 150), 1.1)
 
         # Линия истории
         if hn >= 2:
@@ -561,8 +583,10 @@ class ForecastChart(QWidget):
                 dot_col = c["chart_forecast"]
                 lines = [
                     (f"День {fi + 1} · {r.dates[fi]}", c["text2"]),
-                    (f"Прогноз: {fmt_money(val, r.currency)}", c["text"]),
-                    (f"95%-диапазон: {fmt_money(float(r.lower[fi]), r.currency)} — {fmt_money(float(r.upper[fi]), r.currency)}", c["text2"]),
+                    (f"Прогноз (p50): {fmt_money(val, r.currency)}", c["text"]),
+                    (f"50%: {fmt_money(float(band_50_lo[fi]), r.currency)} — {fmt_money(float(band_50_hi[fi]), r.currency)}", c["text2"]),
+                    (f"90%: {fmt_money(float(band_90_lo[fi]), r.currency)} — {fmt_money(float(band_90_hi[fi]), r.currency)}", c["text2"]),
+                    (f"95%: {fmt_money(float(r.lower[fi]), r.currency)} — {fmt_money(float(r.upper[fi]), r.currency)}", c["text2"]),
                     (f"Изменение: {fmt_pct(float(r.forecast_table[fi]['change_pct']))}", c["chart_forecast"]),
                 ]
             p.setPen(QPen(QColor(c["chart_bg"]), 1.8))

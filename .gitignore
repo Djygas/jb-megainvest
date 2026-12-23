@@ -1,5 +1,6 @@
 # Виртуальные окружения и кэши Python
 .venv/
+.venv-ai/
 venv/
 __pycache__/
 *.py[cod]
@@ -12,6 +13,9 @@ __pycache__/
 build/
 dist/
 dist_installer/
+dist_ai/
+dist_qa/
+ai_pack_build/
 build_logs/
 *.spec
 packaging/version_info.txt

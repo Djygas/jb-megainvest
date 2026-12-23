@@ -1,6 +1,6 @@
 [project]
 name = "jb-megainvest"
-version = "5.0.1"
+version = "6.0.0"
 description = "JB MegaInvest v5.0 MEGA — официальный Windows-клиент JB INVEST для инвестиционного прогнозирования (Россия и Мир)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,6 +13,8 @@ dependencies = [
     "requests>=2.31,<3",
     "Pillow>=10,<14",
     "tzdata>=2024.1",
+    "lightgbm>=4.0,<5",
+    "pypdf>=5,<8",
 ]
 
 [project.urls]

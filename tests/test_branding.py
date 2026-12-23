@@ -73,7 +73,7 @@ def test_app_uses_official_brand_resources():
     from mega_invest import __version__
     from mega_invest.resources import asset_path
 
-    assert __version__ == "5.0.1"
+    assert __version__ == "6.0.0"
     for name in ("mega.ico", "mega_logo_64.png", "jb_invest_logo_glow.png", "jb_invest_logo_dark.png",
                  "jb_invest_logo_512.png"):
         assert asset_path(name).exists(), name

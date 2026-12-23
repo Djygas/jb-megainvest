@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Тёмная тема JB MegaInvest v5.0 MEGA (PySide6 QSS) и оформление окон Windows."""
+"""Тёмная тема JB MegaInvest v6.0 MEGA (PySide6 QSS) и оформление окон Windows."""
 from __future__ import annotations
 
 import ctypes

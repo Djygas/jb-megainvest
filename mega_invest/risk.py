@@ -16,11 +16,17 @@ def _finite(value: float, default: float = 0.0) -> float:
         return default
 
 
-def compute_risk(df: pd.DataFrame, forecast_return_pct: float | None = None, window: int = 504) -> dict:
+def compute_risk(df: pd.DataFrame, forecast_return_pct: float | None = None, window: int = 504,
+                 corridor_width_pct: float | None = None) -> dict:
     """Считает VaR/CVaR, Sharpe, Sortino, просадку, CAGR и интегральную оценку риска (0–10).
 
     Используется окно последних ~2 лет торговых дней (504 бара), чтобы метрики
     отражали текущий режим волатильности, а не только давнюю историю.
+
+    ``corridor_width_pct`` (v6.0) — нормированная ширина прогнозного коридора
+    (p95/p50 − 1)·100% на конце горизонта; добавляет к оценке риска до 2 баллов
+    (широкий коридор = выше неопределённость прогноза). Если параметр не задан,
+    поведение и оценка полностью совпадают с v5.0.1.
     """
     if df is None or len(df) < 3 or "Close" not in df.columns:
         raise ValueError("Недостаточно данных для расчёта риска")
@@ -99,7 +105,24 @@ def compute_risk(df: pd.DataFrame, forecast_return_pct: float | None = None, win
     if sortino < 0:
         add(1, f"Отрицательный Sortino Ratio ({sortino:.2f})")
 
-    score = int(min(10, max(0, score)))
+    base_score = int(min(10, max(0, score)))
+    corridor_points = 0
+    width_val: float | None = None
+    if corridor_width_pct is not None:
+        try:
+            w = float(corridor_width_pct)
+            if math.isfinite(w) and w >= 0:
+                width_val = w
+        except (TypeError, ValueError):
+            width_val = None
+    if width_val is not None:
+        if width_val >= 35.0:
+            corridor_points = 2
+        elif width_val >= 15.0:
+            corridor_points = 1
+        if corridor_points:
+            add(corridor_points, f"Широкий прогнозный коридор: p95/p50 = +{width_val:.1f}%")
+    score = int(min(10, max(0, base_score + corridor_points)))
     if score >= 7:
         level, key = "ВЫСОКИЙ РИСК", "high"
     elif score >= 4:
@@ -122,6 +145,8 @@ def compute_risk(df: pd.DataFrame, forecast_return_pct: float | None = None, win
         recommendations.append("Прогноз модели позитивный, но это оценка, а не гарантия — соблюдайте правила риска.")
     if forecast_return_pct is not None and forecast_return_pct < -5:
         recommendations.append("Прогноз модели негативный: рассмотрите сокращение позиции или хеджирование.")
+    if corridor_points >= 1:
+        recommendations.append("Прогнозный коридор широкий: фактическая цена может отклониться сильнее точечного прогноза — учитывайте это в размере позиции.")
     if not recommendations:
         recommendations.append("Риск-профиль относительно умеренный: соблюдайте лимит на один инструмент (например, до 10–15% портфеля).")
     recommendations.append("Решение принимайте самостоятельно; материал не является инвестиционной рекомендацией.")
@@ -141,8 +166,11 @@ def compute_risk(df: pd.DataFrame, forecast_return_pct: float | None = None, win
         "worst_day": _finite(worst_day),
         "best_day": _finite(best_day),
         "risk_score": score,
+        "base_risk_score": base_score,
         "risk_level": level,
         "risk_key": key,
         "risk_factors": factors,
+        "corridor_width_pct": None if width_val is None else round(float(width_val), 2),
+        "corridor_risk_points": int(corridor_points),
         "recommendations": recommendations,
     }

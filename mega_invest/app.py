@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Точка входа приложения JB MegaInvest v5.0 MEGA."""
+"""Точка входа приложения JB MegaInvest v6.0 MEGA."""
 from __future__ import annotations
 
 import logging
@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     if sys.platform == "win32":
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("JB.MegaInvest.5")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("JB.MegaInvest.6")
         except Exception:
             pass
 

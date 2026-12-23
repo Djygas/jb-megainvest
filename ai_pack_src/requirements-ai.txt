@@ -1,0 +1,14 @@
+# AI Pack runtime dependencies (Python 3.12, Windows x64, CPU-only)
+# Устанавливаются в отдельный переносимый рантайм AI Pack, НЕ в основной установщик.
+torch==2.16.0
+chronos-forecasting==3.0.0
+transformers==5.27.1
+huggingface_hub==2.8.0
+accelerate==1.16.0
+safetensors==0.8.0
+einops==0.8.2
+numpy==2.5.5
+pandas==3.1.2
+pyarrow==27.0.0
+requests==2.34.2
+tqdm==4.70.2

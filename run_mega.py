@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Запуск JB MegaInvest v5.0 MEGA из исходников или PyInstaller EXE."""
+"""Запуск JB MegaInvest v6.0 MEGA из исходников или PyInstaller EXE."""
 from __future__ import annotations
 
 from mega_invest.app import main

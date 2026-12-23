@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Главный движок JB MegaInvest v5.0 MEGA: от данных до сигнала, риска и отчёта."""
+"""Главный движок JB MegaInvest v6.0 MEGA: данные → ансамбль → квантильные сценарии → риск → отчёт."""
 from __future__ import annotations
 
 import logging
@@ -18,6 +18,7 @@ from .analysis import (
     technical_summary,
 )
 from .backtest import run_backtest
+from .calibration import apply_scenario_calibration, load_calibration, load_calibration_file
 from .data import DataError, DataService, MarketData
 from .ensemble import train_direction_model, train_ensemble
 from .formatting import fmt_money, fmt_pct
@@ -25,6 +26,18 @@ from .indicators import build_feature_dataset, compute_indicators
 from .instruments import CATEGORY_CRYPTO, Instrument
 from .news import NewsService
 from .patterns import Pattern, detect_patterns
+from .quantiles import (
+    LEVEL_KEYS,
+    QUANTILE_LEVELS,
+    align_terminal_quantiles,
+    build_quantile_paths,
+    corridor_width_pct,
+    residual_quantile_forecast,
+    scenario_cards,
+    scenario_probabilities,
+    simulate_drawdown_probs,
+    train_quantile_forecast,
+)
 from .risk import compute_risk
 from .storage import Storage
 
@@ -90,8 +103,13 @@ class ForecastResult:
     analysis: list[str]
     forecast_table: list[dict[str, Any]]
     history: list[dict[str, Any]]
+    scenario_paths: dict[str, list[float]]
+    scenarios: dict[str, Any]
+    quantile_forecast: dict[str, Any]
+    external_engines: list[dict[str, Any]]
     indicators_df: pd.DataFrame = field(repr=False)
     elapsed_sec: float = 0.0
+    llm: dict[str, Any] | None = None
 
     @property
     def ticker(self) -> str:
@@ -103,6 +121,7 @@ class ForecastResult:
 
     def history_entry(self) -> dict[str, Any]:
         bt = self.backtest or {}
+        probs = (self.scenarios or {}).get("probabilities") or {}
         return {
             "ts": self.generated_at,
             "ticker": self.ticker,
@@ -117,6 +136,7 @@ class ForecastResult:
             "confidence": round(float(self.confidence), 1),
             "trend": self.trend_label,
             "target": round(float(self.target_price), 6),
+            "prob_up": probs.get("prob_up"),
             "backtest_accuracy": bt.get("direction_accuracy"),
             "source": self.source,
         }
@@ -193,12 +213,20 @@ class ForecastEngine:
         *,
         drift_shrink: float = 1.0,
         mc_paths: int = 2000,
+        ai_service: Any | None = None,
+        llm_bridge: Any | None = None,
+        use_calibration: bool = True,
     ) -> None:
         self.storage = storage or Storage()
         self.data_service = data_service or DataService(storage=self.storage)
         self.news_service = news_service or NewsService()
         self.drift_shrink = float(drift_shrink)
         self.mc_paths = int(mc_paths)
+        # AI-движки и LLM — строго опциональны: по умолчанию (например, в тестах
+        # и self-test) сервисы не подключены, и поведение детерминировано.
+        self.ai_service = ai_service
+        self.llm_bridge = llm_bridge
+        self.use_calibration = bool(use_calibration)
 
     def forecast(
         self,
@@ -210,6 +238,7 @@ class ForecastEngine:
         include_backtest: bool = True,
         force_refresh: bool = False,
         progress: Callable[[str, int], None] | None = None,
+        include_ai: bool = True,
     ) -> ForecastResult:
         t0 = time.time()
         days = int(days)
@@ -218,7 +247,7 @@ class ForecastEngine:
         try:
             return self._forecast(instrument, days, fast=fast, include_news=include_news,
                                   include_backtest=include_backtest, force_refresh=force_refresh,
-                                  progress=progress, t0=t0)
+                                  progress=progress, t0=t0, include_ai=include_ai)
         except ForecastError:
             raise
         except DataError as exc:
@@ -230,7 +259,8 @@ class ForecastEngine:
     # ------------------------------------------------------------------ #
     def _forecast(self, instrument: Instrument, days: int, *, fast: bool, include_news: bool,
                   include_backtest: bool, force_refresh: bool,
-                  progress: Callable[[str, int], None] | None, t0: float) -> ForecastResult:
+                  progress: Callable[[str, int], None] | None, t0: float,
+                  include_ai: bool = True) -> ForecastResult:
         _p(progress, "Получение рыночных данных…", 3)
         md: MarketData = self.data_service.get(instrument, force=force_refresh, progress=progress)
         warnings = list(md.warnings)
@@ -285,6 +315,32 @@ class ForecastEngine:
         _p(progress, "Walk-forward валидация 6 ML-моделей…", 20)
         ens = train_ensemble(X_h, y_h, fast=fast, embargo=days, horizon=days, progress=progress)
 
+        try:
+            settings = self.storage.load_settings()
+        except Exception:  # noqa: BLE001
+            settings = {}
+
+        # ---- Квантильная модель: распределение доходности за горизонт ----------
+        # По умолчанию — быстрая квантильная модель OOF-остатков ансамбля
+        # (калиброванное покрытие, без дополнительного обучения). Экспериментальный
+        # режим "lightgbm" включает отдельные квантильные LGBM-регрессоры (медленнее).
+        _p(progress, "Квантильная модель: распределение доходности по OOF-остаткам…", 52)
+        q_mode = str(settings.get("quantile_engine") or "residual").lower()
+
+        def _q_progress(msg: str, pct: int) -> None:
+            _p(progress, msg, 52 + int(6 * max(0, min(12, int(pct) - 30)) / 12))
+
+        try:
+            if q_mode in ("lightgbm", "lgbm"):
+                qf = train_quantile_forecast(X_h, y_h, fast=fast, embargo=days, horizon=days,
+                                             progress=_q_progress)
+            else:
+                qf = residual_quantile_forecast(ens, y_h.to_numpy(dtype=float), n_train=len(X_h))
+        except Exception as exc:  # noqa: BLE001 — квантильная модель не должна ломать прогноз
+            from .quantiles import _empirical_fallback
+            log.warning("Квантильная модель не обучена: %s", exc)
+            qf = _empirical_fallback(y_h.to_numpy(dtype=float), error=str(exc)[:160])
+
         # Классификатор направления на горизонт (с эмбарго и честным holdout).
         # В облегчённом режиме сравнения классификатор пропускается для скорости.
         clf = None
@@ -301,34 +357,214 @@ class ForecastEngine:
         trend_acc = holdout_acc if (holdout_acc is not None and math.isfinite(holdout_acc)) else None
 
         # Прогноз ансамбля на последнем доступном баре
-        _p(progress, f"Прямой прогноз на {days} торговых дней…", 54)
+        _p(progress, f"Прямой прогноз на {days} торговых дней…", 58)
         last_row = df_ind[ens.feature_cols].iloc[-1]
         pred_log, per_model_log = ens.predict_row(last_row)
         if not math.isfinite(pred_log):
             raise ForecastError("Модель вернула некорректный прогноз")
         safety = 2.5 * max(sigma_h, 1e-6)
-        total_log = float(np.clip(float(pred_log) * self.drift_shrink, -safety, safety))
+        base_total_log = float(np.clip(float(pred_log) * self.drift_shrink, -safety, safety))
+        total_log = base_total_log
         model_total_returns: dict[str, float] = {}
         for key, val in per_model_log.items():
             v = float(val) * self.drift_shrink
             v = max(-1.5 * max(safety, 0.05), min(1.5 * max(safety, 0.05), v))
             model_total_returns[key] = (math.exp(v) - 1.0) * 100.0
 
-        target = float(current_price * math.exp(total_log))
-        total_return_pct = (math.exp(total_log) - 1.0) * 100.0
-        daily_step = total_log / days
-        prices: list[float] = [float(current_price * math.exp(daily_step * (i + 1))) for i in range(days)]
-        daily_returns: list[float] = [float(daily_step)] * days
+        # ---- Настройки сценариев и опциональные AI-движки ---------------------
+        try:
+            up_pct = float(settings.get("scenario_up_pct", 10.0))
+            if not math.isfinite(up_pct) or up_pct <= 0 or up_pct > 95:
+                up_pct = 10.0
+        except (TypeError, ValueError):
+            up_pct = 10.0
+        try:
+            down_pct = float(settings.get("scenario_down_pct", 10.0))
+            if not math.isfinite(down_pct) or down_pct <= 0 or down_pct > 95:
+                down_pct = 10.0
+        except (TypeError, ValueError):
+            down_pct = 10.0
 
-        # 95%-диапазон: блочный бутстрэп исторических доходностей вокруг траектории прогноза
-        _p(progress, "Оценка доверительного диапазона…", 62)
+        external_engines: list[dict[str, Any]] = []
+        if include_ai and self.ai_service is not None and bool(settings.get("ai_engines_enabled", True)):
+            try:
+                enabled_keys = self.ai_service.enabled_engine_keys(settings)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("AI-движки: не удалось определить доступные движки: %s", exc)
+                enabled_keys = []
+            if enabled_keys:
+                _p(progress, "AI-движки: OOS-проверка и прогноз…", 60)
+                try:
+                    samples_ai = int(settings.get("ai_samples", 24) or 24)
+                except (TypeError, ValueError):
+                    samples_ai = 24
+
+                def _ai_line(msg: str) -> None:
+                    _p(progress, f"AI: {msg}", 61)
+
+                try:
+                    external_engines = self.ai_service.forecast(
+                        enabled_keys, df_raw, days, instrument.ticker,
+                        validation=True, samples=samples_ai, force_refresh=force_refresh,
+                        calendar_days=calendar_days, on_line=_ai_line,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("AI-движки не выполнены: %s", exc)
+                    external_engines = []
+                    warnings.append(f"AI-движки недоступны: {str(exc)[:120]}")
+
+        ai_usable: list[dict[str, Any]] = []
+        for entry in external_engines:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                med_check = float(entry.get("median_log")) if entry.get("median_log") is not None else float("nan")
+            except (TypeError, ValueError):
+                med_check = float("nan")
+            w = float(entry.get("weight") or 0.0)
+            q = entry.get("quantiles") or {}
+            if not entry.get("ok") or not math.isfinite(med_check) or w <= 0:
+                continue
+            if not all(lv in q for lv in QUANTILE_LEVELS):
+                entry["weight"] = 0.0
+                entry["passed_gate"] = False
+                entry["note"] = (str(entry.get("note") or "") + "; неполные квантили — вес 0").strip("; ")
+                continue
+            ai_usable.append(entry)
+        ai_total = float(sum(float(e.get("weight") or 0.0) for e in ai_usable))
+        max_ai_total = 0.15 if days > 30 else 0.30
+        if ai_total > max_ai_total and ai_total > 0:
+            scale_ai = max_ai_total / ai_total
+            for e in ai_usable:
+                e["weight"] = float(e.get("weight") or 0.0) * scale_ai
+            ai_total = max_ai_total
+        base_w = max(0.0, 1.0 - ai_total)
+        effective_weights: dict[str, float] = {k: float(w) * base_w for k, w in ens.weights.items()}
+
+        # Форма распределения базы — отклонения квантилей LightGBM от медианы
+        lgbm_med = float(qf.terminal.get(0.5, 0.0))
+        dev_lgbm: dict[float, float] = {lv: float(qf.terminal.get(lv, lgbm_med)) - lgbm_med for lv in QUANTILE_LEVELS}
+        prev_neg = -1e18
+        prev_pos = 0.0
+        for lv in QUANTILE_LEVELS:
+            if lv < 0.5:
+                d = min(0.0, dev_lgbm[lv])
+                d = max(prev_neg, d)
+                prev_neg = d
+            elif lv == 0.5:
+                d = 0.0
+            else:
+                d = max(0.0, dev_lgbm[lv], prev_pos)
+                prev_pos = d
+            dev_lgbm[lv] = d
+        dev_final: dict[float, float] = {lv: base_w * dev_lgbm[lv] for lv in QUANTILE_LEVELS}
+        blended_log = base_w * base_total_log
+        for entry in ai_usable:
+            w = float(entry.get("weight") or 0.0)
+            m_e = float(np.clip(float(entry["median_log"]) * self.drift_shrink, -safety, safety))
+            entry["median_log"] = m_e
+            blended_log += w * m_e
+            q = entry["quantiles"]
+            med_e = float(q.get(0.5, m_e))
+            prev_neg = -1e18
+            prev_pos = 0.0
+            dev_e: dict[float, float] = {}
+            for lv in QUANTILE_LEVELS:
+                d_raw = float(q.get(lv, med_e)) - med_e
+                if lv < 0.5:
+                    d = max(prev_neg, min(0.0, d_raw))
+                    prev_neg = d
+                elif lv == 0.5:
+                    d = 0.0
+                else:
+                    d = max(prev_pos, 0.0, d_raw)
+                    prev_pos = d
+                dev_e[lv] = d
+            for lv in QUANTILE_LEVELS:
+                dev_final[lv] += w * dev_e[lv]
+            key_ai = f"ai_{entry.get('key')}"
+            effective_weights[key_ai] = w
+            model_total_returns[key_ai] = (math.exp(m_e) - 1.0) * 100.0
+        total_log = float(np.clip(blended_log, -safety, safety)) if ai_usable else base_total_log
+        quantile_safety = 3.5 * max(sigma_h, 1e-6)
+        raw_terminal = {lv: total_log + dev_final[lv] for lv in QUANTILE_LEVELS}
+        terminal = align_terminal_quantiles(raw_terminal, total_log, quantile_safety)
+
+        # ---- Квантильные траектории, сценарии, вероятности --------------------
+        _p(progress, "Оценка квантилей, сценариев и вероятностей…", 64)
+        scenario_paths = build_quantile_paths(current_price, total_log, days, terminal)
+        prices: list[float] = list(scenario_paths[LEVEL_KEYS[0.5]])
+        lower: list[float] = list(scenario_paths[LEVEL_KEYS[0.025]])
+        upper: list[float] = list(scenario_paths[LEVEL_KEYS[0.975]])
+        target = float(prices[-1])
+        total_return_pct = (target / current_price - 1.0) * 100.0
+        daily_step = total_log / days
+        daily_returns: list[float] = [float(daily_step)] * days
         z = total_log / max(sigma_h, 1e-9)
         seed = (zlib.crc32(instrument.ticker.encode("utf-8")) & 0xFFFFFFFF) ^ (days * 1000003) ^ (int(abs(current_price) * 100) & 0x7FFFFFFF)
-        lower, upper = _simulate_bands(current_price, prices, daily_returns, hist_log, days=days, seed=seed,
-                                       n_paths=self.mc_paths)
+
+        raw_probs = scenario_probabilities(terminal, up_pct=up_pct, down_pct=down_pct)
+        cal_dir = getattr(self.storage, "calibration_dir", None)
+        cal_data = load_calibration(cal_dir) if (self.use_calibration and cal_dir is not None) else None
+        if cal_data is None and self.use_calibration:
+            # Встроенная калибровка из assets (если есть); применяется только для своего горизонта
+            try:
+                from .resources import asset_path
+                asset_cal = asset_path("calibration_isotonic.json")
+                if asset_cal.exists():
+                    cal_data = load_calibration_file(asset_cal)
+            except Exception:
+                cal_data = None
+        if isinstance(cal_data, dict):
+            # Калибровка, построенная для другого горизонта, не применяется
+            cal_h = cal_data.get("horizon")
+            if cal_h is not None:
+                try:
+                    if int(cal_h) != int(days):
+                        cal_data = None
+                except (TypeError, ValueError):
+                    pass
+        cal_maps = cal_data.get("maps") if isinstance(cal_data, dict) else None
+        probs = apply_scenario_calibration(raw_probs, cal_maps if isinstance(cal_maps, dict) else None)
+        calibration_applied = bool(cal_maps)
+        calibration_version = str((cal_data or {}).get("version") or settings.get("calibration_version") or "")
+        drawdown = simulate_drawdown_probs(hist_log, total_log, days, terminal, seed=seed, n_paths=self.mc_paths)
+        corridor_w = corridor_width_pct(terminal)
+        cards = scenario_cards(current_price, terminal)
+        q_metrics = qf.oof_metrics()
+        calibration_info: dict[str, Any] = dict(q_metrics)
+        calibration_info.update({
+            "applied": calibration_applied,
+            "version": calibration_version,
+            "calibration_source": "calibration/isotonic.json" if calibration_applied else "none",
+        })
+        shape_sources = [{"label": qf.model, "weight": round(base_w, 4)}] + [
+            {"label": e.get("label"), "weight": round(float(e.get("weight") or 0.0), 4)} for e in ai_usable
+        ]
+        scenarios: dict[str, Any] = {
+            "probabilities": probs,
+            "raw_probabilities": raw_probs,
+            "cards": cards,
+            "drawdown": drawdown,
+            "corridor_width_pct": float(corridor_w),
+            "calibration": calibration_info,
+            "thresholds": {"up_pct": up_pct, "down_pct": down_pct},
+            "quantile_model": qf.model,
+            "shape_sources": shape_sources,
+            "terminal_prices": {LEVEL_KEYS[lv]: float(current_price * math.exp(terminal[lv])) for lv in QUANTILE_LEVELS},
+        }
+        quantile_info: dict[str, Any] = {
+            "model": qf.model,
+            "backend": qf.backend,
+            "fallback": bool(qf.fallback),
+            "error": qf.error,
+            "n_train": int(qf.n_train),
+            "terminal_log": {LEVEL_KEYS[lv]: float(terminal[lv]) for lv in QUANTILE_LEVELS},
+            "coverage": q_metrics,
+        }
 
         # Multi-timeframe
-        _p(progress, "Multi-timeframe анализ (день/неделя/месяц)…", 67)
+        _p(progress, "Multi-timeframe анализ (день/неделя/месяц)…", 68)
         mtf = multi_timeframe_analysis(df_raw, df_ind_daily=df_ind)
         alignment = mtf_alignment(mtf, 1 if total_log >= 0 else -1)
 
@@ -361,7 +597,7 @@ class ForecastEngine:
         f_sign = 1 if total_log >= 0 else -1
         agreement_num = 0.0
         agreement_den = 0.0
-        for key, w in ens.weights.items():
+        for key, w in effective_weights.items():
             if key not in model_total_returns:
                 continue
             mr = model_total_returns[key]
@@ -402,14 +638,14 @@ class ForecastEngine:
         # Риски и ключевые уровни
         _p(progress, "Расчёт рисков и ключевых уровней…", 86)
         try:
-            risk = compute_risk(df_raw, forecast_return_pct=total_return_pct)
+            risk = compute_risk(df_raw, forecast_return_pct=total_return_pct, corridor_width_pct=corridor_w)
         except ValueError as exc:
             raise ForecastError(f"Не удалось рассчитать риски: {exc}") from exc
         levels = self._build_levels(df_raw, df_ind, current_price, target)
         levels["upper_95"] = float(upper[-1])
         levels["lower_95"] = float(lower[-1])
 
-        # Новости и тональность
+        # Новости и тональность (словарная эвристика; LLM — только если настроен)
         news: dict[str, Any]
         if include_news and self.news_service is not None:
             _p(progress, "Загрузка новостей и оценка тональности…", 90)
@@ -419,9 +655,44 @@ class ForecastEngine:
                 log.warning("Новости не загружены для %s: %s", instrument.ticker, exc)
                 news = {"items": [], "score": 0.0, "label": "нет данных", "label_key": "unknown", "count": 0,
                         "errors": [str(exc)[:120]], "general_fallback": False, "sources": [], "heuristic": True}
+            if isinstance(news, dict) and news.get("items") and self.llm_bridge is not None:
+                try:
+                    _p(progress, "LLM: оценка тональности новостей (если настроен)…", 93)
+                    news = self.llm_bridge.enrich_news(news)
+                except Exception as exc:  # noqa: BLE001 — LLM не должен ломать прогноз
+                    log.warning("LLM-обогащение новостей не выполнено: %s", str(exc)[:160])
         else:
             news = {"items": [], "score": 0.0, "label": "не загружались", "label_key": "unknown", "count": 0,
                     "errors": [], "general_fallback": False, "sources": [], "heuristic": True}
+
+        # Модели для отображения: 6 базовых (веса масштабированы на base_w) + AI-движки
+        models_payload: list[dict[str, Any]] = []
+        for ms in ens.scores:
+            d = ms.to_dict()
+            d["weight"] = float(d.get("weight") or 0.0) * base_w
+            models_payload.append(d)
+        for entry in external_engines:
+            if not isinstance(entry, dict):
+                continue
+            ok_e = bool(entry.get("ok"))
+            w_e = float(entry.get("weight") or 0.0)
+            acc_e = entry.get("dir_accuracy")
+            models_payload.append({
+                "key": f"ai_{entry.get('key')}",
+                "label": str(entry.get("label") or entry.get("key")),
+                "weight": w_e,
+                "mae": entry.get("mae"),
+                "dir_accuracy": None if acc_e is None else float(acc_e),
+                "ok": ok_e,
+                "external": True,
+                "error": "" if ok_e else str(entry.get("error") or "недоступен"),
+                "note": str(entry.get("note") or ""),
+                "passed_gate": bool(entry.get("passed_gate")),
+                "skill": entry.get("skill"),
+                "validation_origins": int(entry.get("validation_origins") or 0),
+                "repo": entry.get("repo"),
+                "license": entry.get("license"),
+            })
 
         # Даты и таблица прогноза
         dates_disp = [d.strftime("%d.%m.%Y") for d in future_dates]
@@ -437,6 +708,13 @@ class ForecastEngine:
                 "price": float(prices[i]),
                 "upper": float(upper[i]),
                 "lower": float(lower[i]),
+                "p025": float(lower[i]),
+                "p05": float(scenario_paths["p05"][i]),
+                "p25": float(scenario_paths["p25"][i]),
+                "p50": float(prices[i]),
+                "p75": float(scenario_paths["p75"][i]),
+                "p95": float(scenario_paths["p95"][i]),
+                "p975": float(upper[i]),
                 "change_pct": float((prices[i] / current_price - 1.0) * 100.0),
                 "daily_change_pct": float(daily_chg),
                 "arrow": "▲" if daily_returns[i] > 0.00005 else ("▼" if daily_returns[i] < -0.00005 else "•"),
@@ -483,7 +761,7 @@ class ForecastEngine:
             trend_label=trend_label,
             trend_up_prob=float(prob_up),
             trend_holdout_acc=None if trend_acc is None else float(round(trend_acc, 4)),
-            models=[ms.to_dict() for ms in ens.scores],
+            models=models_payload,
             feature_count=len(feature_cols),
             train_samples=len(X_h),
             drift_shrink=float(self.drift_shrink),
@@ -498,8 +776,13 @@ class ForecastEngine:
             analysis=[],
             forecast_table=forecast_table,
             history=history,
+            scenario_paths=scenario_paths,
+            scenarios=scenarios,
+            quantile_forecast=quantile_info,
+            external_engines=external_engines,
             indicators_df=df_ind,
             elapsed_sec=float(time.time() - t0),
+            llm=None,
         )
         result.analysis = self._build_analysis(result, signal_note=signal_note)
         result.elapsed_sec = float(time.time() - t0)
@@ -545,12 +828,52 @@ class ForecastEngine:
             f"(изменение за день {fmt_pct(r.change_pct)}). Источник: {r.source}, данные на {r.data_date}{src_note}."
         )
         direction = "рост" if r.total_return_pct >= 0 else "снижение"
+        base_ok = sum(1 for m in r.models if m.get("ok") and not m.get("external"))
+        ai_ok = [m for m in r.models if m.get("ok") and m.get("external") and float(m.get("weight") or 0.0) > 0]
+        ai_note = (f" + {len(ai_ok)} AI-движка ({', '.join(str(m.get('label')) for m in ai_ok)})" if ai_ok else "")
+        s_paths = r.scenario_paths or {}
         lines.append(
-            f"Ансамбль из {sum(1 for m in r.models if m.get('ok'))} ML-моделей прогнозирует {direction} на "
+            f"Ансамбль из {base_ok} ML-моделей{ai_note} прогнозирует {direction} на "
             f"{fmt_pct(r.total_return_pct)} за {r.horizon} торговых дней (прямой прогноз на горизонт, walk-forward "
-            f"валидация с эмбарго {r.horizon} баров). Целевой уровень: {fmt_money(r.target_price, cur)}; "
-            f"95%-диапазон: {fmt_money(r.lower[-1], cur)} — {fmt_money(r.upper[-1], cur)}."
+            f"валидация с эмбарго {r.horizon} баров). Центральная оценка (p50): {fmt_money(r.target_price, cur)}; "
+            f"95%-диапазон (p2.5–p97.5): {fmt_money(r.lower[-1], cur)} — {fmt_money(r.upper[-1], cur)}; "
+            f"90%-диапазон (p05–p95): {fmt_money(s_paths.get('p05', [r.lower[-1]])[-1], cur)} — "
+            f"{fmt_money(s_paths.get('p95', [r.upper[-1]])[-1], cur)}."
         )
+        sc = r.scenarios or {}
+        probs = sc.get("probabilities") or {}
+        if probs and s_paths:
+            up_x = float(probs.get("up_pct", 10.0))
+            down_y = float(probs.get("down_pct", 10.0))
+            lines.append(
+                f"Сценарии на конец горизонта: стресс p05 = {fmt_money(s_paths['p05'][-1], cur)}, "
+                f"пессимистичный p25 = {fmt_money(s_paths['p25'][-1], cur)}, центральный p50 = {fmt_money(s_paths['p50'][-1], cur)}, "
+                f"оптимистичный p75 = {fmt_money(s_paths['p75'][-1], cur)}. Расчётные вероятности (квантильная модель): "
+                f"P(рост) ≈ {float(probs.get('prob_up', 50.0)):.0f}%; P(рост > +{up_x:g}%) ≈ {float(probs.get('prob_up_threshold', 0.0)):.0f}%; "
+                f"P(снижение > {down_y:g}%) ≈ {float(probs.get('prob_down_threshold', 0.0)):.0f}%."
+            )
+            dd = sc.get("drawdown") or {}
+            dd_bits: list[str] = []
+            for key, label in (("dd_5pct", "> 5%"), ("dd_10pct", "> 10%"), ("dd_20pct", "> 20%")):
+                if dd.get(key) is not None:
+                    dd_bits.append(f"P(просадка {label}) ≈ {float(dd[key]):.0f}%")
+            if dd_bits:
+                lines.append(
+                    "Внутри горизонта (оценка блочного бутстрэпа, откалиброванного по ширине квантилей): "
+                    + "; ".join(dd_bits) + "."
+                )
+            cal = sc.get("calibration") or {}
+            if cal.get("available"):
+                cal_txt = (
+                    f"Калибровка квантильной модели на walk-forward OOF (n={int(cal.get('n_oof') or 0)}): "
+                    f"покрытие 95%-коридора {float(cal.get('coverage_95') or 0.0):.1f}% (цель ~95%), "
+                    f"90%-коридора {float(cal.get('coverage_90') or 0.0):.1f}% (цель ~90%)"
+                )
+                if cal.get("applied"):
+                    cal_txt += f"; применена изотоническая калибровка вероятностей (версия {cal.get('version') or '—'})"
+                else:
+                    cal_txt += "; изотоническая калибровка вероятностей не применялась"
+                lines.append(cal_txt + ".")
         lines.append(
             f"Сигнал: {r.signal}. Уверенность модели: {r.confidence:.0f}% (согласие моделей "
             f"{r.confidence_parts['agreement']:.0f}%, бэктест {r.confidence_parts['backtest']:.0f}%, "
@@ -571,9 +894,16 @@ class ForecastEngine:
         else:
             lines.append("Выраженных свечных или графических паттернов на последнем баре не обнаружено.")
         rk = r.risk
+        corridor_note = ""
+        if rk.get("corridor_width_pct") is not None:
+            corridor_note = (
+                f" Ширина прогнозного коридора p95/p50: +{float(rk.get('corridor_width_pct') or 0.0):.1f}% "
+                f"(вклад в оценку риска: {int(rk.get('corridor_risk_points') or 0)} балл.)."
+            )
         lines.append(
             f"Риск: {rk['risk_level']} ({rk['risk_score']}/10). Дневной VaR 95%: {fmt_pct(rk['var_95'])}; "
             f"годовая волатильность: {rk['annual_volatility']:.1f}%; максимальная просадка за 2 года: {rk['max_drawdown']:.1f}%."
+            + corridor_note
         )
         bt = r.backtest
         if bt:
@@ -591,6 +921,17 @@ class ForecastEngine:
                 f"Новостной фон: {nw.get('label', '—')} (оценка {nw.get('score', 0.0):+.2f} по {nw.get('count', 0)} заголовкам; "
                 f"словарная эвристика).{fb}"
             )
+            llm_news = nw.get("llm")
+            if isinstance(llm_news, dict) and llm_news.get("ok"):
+                lines.append(
+                    f"LLM-тональность (модель {llm_news.get('model', '—')}): {llm_news.get('label', '—')} "
+                    f"({float(llm_news.get('score') or 0.0):+.2f}); словарная оценка сохранена для сравнения. "
+                    f"LLM не изменяет числа прогноза."
+                )
+            elif isinstance(llm_news, dict) and llm_news.get("error"):
+                lines.append(
+                    f"LLM-тональность недоступна ({str(llm_news.get('error'))[:100]}) — использована словарная эвристика."
+                )
         elif nw.get("errors"):
             lines.append("Новости временно недоступны — прогноз построен без новостного фактора.")
         lines.append(

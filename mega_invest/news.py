@@ -142,6 +142,7 @@ class NewsItem:
     label: str = "нейтральная"
     label_key: str = "neutral"
     relevant: bool = True
+    excerpt: str = ""
     _ts: float = field(default=0.0, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
@@ -149,6 +150,7 @@ class NewsItem:
             "title": self.title, "source": self.source, "link": self.link, "published": self.published,
             "score": round(float(self.score), 3), "pos_hits": self.pos_hits, "neg_hits": self.neg_hits,
             "label": self.label, "label_key": self.label_key, "relevant": self.relevant,
+            "excerpt": self.excerpt[:300],
         }
 
 
@@ -388,7 +390,7 @@ class NewsService:
                 relevant.append(NewsItem(
                     title=title, source=str(raw.get("source") or ""), link=(raw.get("link") or "").strip(),
                     published=pub, score=score, pos_hits=pos, neg_hits=neg, label=label, label_key=label_key,
-                    relevant=True, _ts=ts,
+                    relevant=True, excerpt=desc[:300], _ts=ts,
                 ))
 
         if ru_asset:
@@ -422,7 +424,7 @@ class NewsService:
                 relevant.append(NewsItem(
                     title=title, source=str(raw.get("source") or ""), link=(raw.get("link") or "").strip(),
                     published=pub, score=score, pos_hits=pos, neg_hits=neg, label=label, label_key=label_key,
-                    relevant=False, _ts=ts,
+                    relevant=False, excerpt=desc[:300], _ts=ts,
                 ))
                 if len(relevant) >= 3:
                     break

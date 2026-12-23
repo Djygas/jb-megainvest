@@ -3,7 +3,7 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 echo ============================================================
-echo   Сборка JB MegaInvest v5.0 MEGA (Windows EXE + установщик)
+echo   Сборка JB MegaInvest v6.0 MEGA (Windows EXE + установщик)
 echo ============================================================
 echo.
 if not exist ".venv\Scripts\python.exe" (
@@ -21,8 +21,8 @@ if errorlevel 1 goto :fail
 echo.
 echo ============================================================
 echo   Готово!
-echo   Portable:    dist\JBMegaInvest-portable-5.0.1.exe
-echo   Установщик:  dist_installer\JBMegaInvest-Setup-5.0.1.exe
+echo   Portable:    dist\JBMegaInvest-portable-6.0.0.exe
+echo   Установщик:  dist_installer\JBMegaInvest-Setup-6.0.0.exe
 echo   Хэши:        dist\SHA256SUMS.txt
 echo ============================================================
 pause

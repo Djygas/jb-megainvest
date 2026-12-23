@@ -111,22 +111,22 @@ def _make_models(fast: bool = False) -> dict[str, Any]:
             min_samples_leaf=8, subsample=0.85, random_state=42,
         )
         rf = RandomForestRegressor(n_estimators=40, max_depth=6, min_samples_leaf=4, max_features=0.5,
-                                   random_state=42, n_jobs=2)
+                                   random_state=42, n_jobs=1)
         hgb = HistGradientBoostingRegressor(max_iter=35, learning_rate=0.08, max_depth=3, min_samples_leaf=20,
                                             l2_regularization=1.0, early_stopping=False, random_state=42)
         et = ExtraTreesRegressor(n_estimators=40, max_depth=7, min_samples_leaf=3, max_features=0.7,
-                                 random_state=42, n_jobs=2)
+                                 random_state=42, n_jobs=1)
     else:
         gb = GradientBoostingRegressor(
             n_estimators=100, learning_rate=0.06, max_depth=2, max_features="sqrt",
             min_samples_leaf=8, subsample=0.85, random_state=42,
         )
         rf = RandomForestRegressor(n_estimators=80, max_depth=7, min_samples_leaf=4, max_features=0.5,
-                                   random_state=42, n_jobs=2)
+                                   random_state=42, n_jobs=1)
         hgb = HistGradientBoostingRegressor(max_iter=65, learning_rate=0.06, max_depth=3, min_samples_leaf=20,
                                             l2_regularization=1.0, early_stopping=False, random_state=42)
         et = ExtraTreesRegressor(n_estimators=80, max_depth=9, min_samples_leaf=3, max_features=0.7,
-                                 random_state=42, n_jobs=2)
+                                 random_state=42, n_jobs=1)
     return {
         "gb": gb,
         "rf": rf,
@@ -177,6 +177,8 @@ class TrainedEnsemble:
     fast: bool = False
     horizon: int = 1
     y_clip: tuple[float, float] = (-0.25, 0.25)
+    oof_pred: np.ndarray | None = None
+    oof_actual: np.ndarray | None = None
 
     def predict_row(self, row: pd.DataFrame | pd.Series) -> tuple[float, dict[str, float]]:
         """Возвращает (взвешенный прогноз, {модель: прогноз}) для одной строки признаков."""
@@ -296,6 +298,21 @@ def train_ensemble(
             s = sum(clamped.values())
             weights = {k: v / s for k, v in clamped.items()}
 
+    # Взвешенный OOF-прогноз ансамбля — основа квантильной модели остатков (v6.0).
+    # Считается по тем же walk-forward фолдам, без дополнительного обучения.
+    oof_pred = np.full(n, np.nan, dtype=float)
+    for i in range(n):
+        num = 0.0
+        den = 0.0
+        for key in valid_keys:
+            arr = oof.get(key)
+            if arr is not None and np.isfinite(arr[i]):
+                w = float(weights.get(key, 0.0))
+                num += w * float(arr[i])
+                den += w
+        if den > 1e-12:
+            oof_pred[i] = num / den
+
     if progress:
         progress("Обучение финального ансамбля из 6 моделей…", 44)
     final_models = _make_models(fast=fast)
@@ -335,6 +352,8 @@ def train_ensemble(
         fast=fast,
         horizon=horizon,
         y_clip=y_clip,
+        oof_pred=oof_pred,
+        oof_actual=y_arr.copy(),
     )
 
 
