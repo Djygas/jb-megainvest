@@ -203,9 +203,10 @@ expanding-оценка на последних 50% OOF-остатков). Исх
 
 - **Сборка 6.0.0** (`tools\build_exe.py`): PyInstaller onedir — 399,5 с; portable onefile — 451,0 с; установщик Inno Setup
   (lzma2/max) — 200,3 с. onedir `JB MegaInvest.exe` — 18,6 МБ.
-- **Размеры:** `JBMegaInvest-portable-6.0.0.exe` — **112,5 МБ** (117 988 233 байта); `JBMegaInvest-Setup-6.0.0.exe` —
-  **77,9 МБ** (лимит ТЗ ≤ 80 МБ выполнен; для сравнения v5.0.1 — 73,8 МБ); `JBMegaInvest-AIPack-6.0.0.zip` — **209,3 МБ**
-  (219,5 млн байт). Модуль LightGBM исключён из PyInstaller-сборки (экспериментальный режим, по умолчанию не используется).
+- **Размеры:** `JBMegaInvest-portable-6.0.0.exe` — **112,5 МБ** (117 988 342 байта); `JBMegaInvest-Setup-6.0.0.exe` —
+  **77,9 МБ** (81 666 876 байт; лимит ТЗ ≤ 80 МБ в принятой в отчёте шкале МиБ выполнен; для сравнения v5.0.1 — 73,8 МБ);
+  `JBMegaInvest-AIPack-6.0.0.zip` — **209,3 МБ** (219 518 954 байта). Модуль LightGBM исключён из PyInstaller-сборки
+  (экспериментальный режим, по умолчанию не используется).
 - **SHA-256 финальной сборки:**
   - `JBMegaInvest-Setup-6.0.0.exe` — `7788b9c2daff6a047ad6fda04ab03398c970b500fb314e5fb29009cec4a9e28c`
   - `JBMegaInvest-portable-6.0.0.exe` — `74310f7f6dc29d933f51b18a9015522495890ba68f014276277bd017ad08534c`
@@ -226,10 +227,12 @@ expanding-оценка на последних 50% OOF-остатков). Исх
      многопроцессный joblib/loky в frozen EXE; исправлено: RandomForest/ExtraTrees переведены на `n_jobs=1`, в
      `mega_invest/__init__.py` добавлено `JOBLIB_MULTIPROCESSING=0`. После пересборки — ни одного сбоя в серии повторов.
   3. Таймаут AI-пакета 225 с на BTC-USD h=14 корректно обработан откатом на базовый прогноз (ошибок в приложении нет).
-- **GitHub Actions (CI):** workflow `.github/workflows/ci.yml` (windows-latest, Python 3.12, `pytest -q` × 91 тест);
-  статус финального прогона фиксируется после push и дублируется в описании релиза v6.0.0.
-- **GitHub Release v6.0.0:** https://github.com/Djygas/jb-megainvest/releases/tag/v6.0.0 — ассеты Setup, portable,
-  AI Pack ZIP и `SHA256SUMS.txt`; SHA-256 ассетов сверяются с `dist\SHA256SUMS.txt` и digest'ами GitHub.
+- **GitHub Actions (CI):** workflow `tests` (windows-latest, Python 3.12, `pytest -q` × 91 тест) на коммите `60dd192` —
+  **success** (run `51240008305`: https://github.com/Djygas/jb-megainvest/actions/runs/51240008305).
+- **GitHub Release v6.0.0:** https://github.com/Djygas/jb-megainvest/releases/tag/v6.0.0 — опубликован; ассеты
+  `JBMegaInvest-Setup-6.0.0.exe` (81 666 876 байт), `JBMegaInvest-portable-6.0.0.exe` (117 988 342 байта),
+  `JBMegaInvest-AIPack-6.0.0.zip` (219 518 954 байта), `SHA256SUMS.txt`. Digest'ы GitHub (`sha256:7788b9c2…`,
+  `sha256:74310f7f…`, `sha256:52c1638c…`) совпадают с локальными SHA-256 и содержимым `dist\SHA256SUMS.txt`.
 
 ## 10. Честные выводы
 
